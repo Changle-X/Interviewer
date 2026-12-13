@@ -7,6 +7,7 @@ from time import monotonic
 import deepseek_api as api
 import demo_limits
 from interviewer import require_answer
+from exploration import CAUSES, on_topic, next_probe, record, tasks, status
 from training import (
     apply_reasons,
     blocked,
@@ -47,6 +48,13 @@ class Interview:
     target_question: str = ""
     awaiting_reason: bool = False
     checked: bool = False
+    local: bool = False
+    guided: bool = False
+    areas: dict = field(default_factory=dict)
+    probes: list = field(default_factory=list)
+    active_probe: dict | None = None
+    corrections: dict = field(default_factory=dict)
+    study_minutes: dict = field(default_factory=dict)
     target_index: int | None = None
 
     def confirm(self, reason):
@@ -58,14 +66,31 @@ class Interview:
         ):
             return False
         self.reasons[len(self.history)] = reason
+        if self.probes and self.probes[-1]["turn"] == len(self.history):
+            self.probes[-1]["reason"] = CAUSES.get(reason, UNKNOWN)
+            self.probes[-1]["confirmed"] = True
         self.awaiting_reason = False
         return True
+
+    def correct(self, n, kind, state):
+        route = next(
+            (label for label, value in CAUSES.items() if value == kind), UNKNOWN
+        )
+        self.study_minutes.pop(n, None)
+        self.reasons[n] = route
+        self.corrections[n] = kind
+        for p in self.probes:
+            if p["turn"] == n:
+                p.update(reason=kind, confirmed=True, shown=False)
+        if self.report:
+            finalize_report(self, state, self.report, changed=n)
 
     @property
     def can_review(self) -> bool:
         return (
             self.finished
             and bool(self.history)
+            and not (self.local and self.report)
             and (
                 not self.report
                 or bool(self.report.get("partial"))
@@ -80,7 +105,11 @@ class Interview:
             and self.history
             and not self.question
         ):
-            self.question = backup_question(self.history)
+            self.question = (
+                self.active_probe["example"]
+                if self.active_probe
+                else backup_question(self.history)
+            )
             self.fallback = bool(self.question)
 
     @property
@@ -110,6 +139,7 @@ class Interview:
         require_answer(text)
         self.fallback = False
         self.history.append({"question": self.question, "answer": text})
+        record(self, text)
         self.awaiting_reason = blocked(text)
         self.question = ""
 
@@ -119,7 +149,7 @@ def generate_next(interview: Interview, *, retry: bool = False) -> None:
     interview.expire()
     if interview.finished or interview.question or interview.awaiting_reason:
         return
-    if interview.deadline is None or retry:
+    if not interview.local and (interview.deadline is None or retry):
         notice = demo_limits.check_capacity(1)
         if notice:
             raise api.QuotaError(notice)
@@ -136,6 +166,22 @@ def generate_next(interview: Interview, *, retry: bool = False) -> None:
         interview.target_index = len(interview.history)
         interview.question = interview.target_question
         return
+    probe = next_probe(interview) if interview.areas else None
+    interview.active_probe = probe
+    if not probe and (interview.guided or interview.local):
+        interview.finish()
+        return
+    if interview.local or (interview.guided and probe and probe["area"] == "概率统计"):
+        interview.question = probe["example"]
+        return
+    direction = strategy(interview)
+    if probe:
+        direction["考察地图"] = interview.areas
+        direction["下一题"] = probe
+        direction["近期考察"] = [
+            {k: p[k] for k in ("area", "point", "reason", "turn")}
+            for p in interview.probes[-4:]
+        ]
     for attempt in range(2):
         if interview.expire():
             return
@@ -145,12 +191,14 @@ def generate_next(interview: Interview, *, retry: bool = False) -> None:
         if interview.expire():
             return
         try:
+            observation = {}
             question = api.interview_question(
                 interview.resume,
                 interview.position,
                 list(interview.history),
                 coach=interview.coach,
-                training=strategy(interview),
+                training=direction,
+                observation=observation,
             )
         except (api.FormatError, api.QuestionFormatError):
             interview.failures.append("追问格式")
@@ -164,6 +212,20 @@ def generate_next(interview: Interview, *, retry: bool = False) -> None:
         else:
             if not interview.expire():
                 interview.question = question
+                if interview.guided and probe and not on_topic(probe, question):
+                    interview.question = probe["example"]
+                if observation and interview.probes:
+                    prev = interview.probes[-1]
+                    if (
+                        prev["turn"] == len(interview.history)
+                        and not prev.get("confirmed")
+                        and not prev["shown"]
+                        and prev["reason"] == UNKNOWN
+                    ):
+                        if observation["type"] == "已展示基本理解":
+                            prev["shown"] = True
+                        else:
+                            prev["reason"] = observation["type"]
             return
         interview.use_backup()
         if not interview.question and not interview.finished:
@@ -193,6 +255,17 @@ def report_markdown(interview: Interview) -> str:
 
     block("岗位", interview.position)
     block("总体反馈", report["overall"])
+    if interview.areas:
+        for p in interview.probes:
+            block(
+                f"第 {p['turn']} 题 · {p['point']}",
+                interview.history[p["turn"] - 1]["answer"] + "\n" + status(p),
+            )
+        for task in tasks(interview):
+            block(
+                f"{task['title']} · 约 {interview.study_minutes.get(task['turn'], task['minutes'])} 分钟",
+                "\n".join(task[k] for k in ("step", "lesson", "test")),
+            )
     for dim in DIMENSIONS:
         items = report.get("evidence", {}).get(dim, [])
         good = report.get("strengths", {}).get(dim)
@@ -233,7 +306,7 @@ def transcript(interview):
 def build_report(interview: Interview, state, *, brief=False) -> None:
     if not interview.can_review:
         return
-    if brief:
+    if brief or interview.local:
         report = brief_report(interview.history)
     else:
         notice = demo_limits.reserve()
@@ -251,6 +324,15 @@ def build_report(interview: Interview, state, *, brief=False) -> None:
             for r in interview.report["turns"]
             if (r["turn"], r["topic"]) not in covered
         )
+    finalize_report(interview, state, report)
+
+
+def finalize_report(interview, state, report, changed=None):
+    outdated = {
+        r["card_index"]
+        for r in report["turns"]
+        if r["turn"] == changed and "card_index" in r
+    }
     apply_reasons(interview, report)
     cards = state.setdefault("review_cards", [])
     for row in report["turns"]:
@@ -275,12 +357,16 @@ def build_report(interview: Interview, state, *, brief=False) -> None:
             (
                 i
                 for i, old in enumerate(cards)
-                if all(old.get(k) == v for k, v in card.items())
+                if not old.get("superseded")
+                and all(old.get(k) == v for k, v in card.items())
             ),
             len(cards),
         )
         if index == len(cards):
             cards.append(card)
         row["card_index"] = index
+    referenced = {r.get("card_index") for r in report["turns"]}
+    for index in outdated - referenced:
+        cards[index]["superseded"] = True
     diagnose(interview, report)
     interview.report = report

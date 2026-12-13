@@ -200,13 +200,60 @@ class InterviewTests(unittest.TestCase):
         self.assertTrue(self.media.call_args.kwargs["data"]["autoplay"])
         self.assertEqual(self.post.call_count, 1)
 
+    def test_blank_guided_interview_and_local_retest(self):
+        with patch("deepseek_api.configured_key", return_value=""):
+            self.click("开始我的第一次面试")
+            for _ in range(7):
+                self.click("我还不清楚")
+            self.assertNotIn("项目理解", self.state["prep_plan"]["areas"])
+            self.click("按照推荐方案开始训练")
+            current = self.state["interview"]
+            self.assertTrue(current.local)
+            self.assertFalse(current.monitor)
+            self.answer("不知道")
+            self.click("暂不确定")
+            self.answer("这个我不太清楚")
+            self.click("从未学过")
+            self.click("结束面试")
+            self.assertTrue(current.report["brief"])
+            self.app.selectbox[1].select("表达困难").run()
+            self.assertEqual(current.probes[0]["reason"], "表达困难")
+            self.assertEqual(current.reasons[2], "理解但说不清")
+            self.assertNotIn("从未学过", self.app.code[0].value)
+            self.app.number_input[0].set_value(17).run()
+            self.assertIn("约 17 分钟", self.app.code[0].value)
+            self.click("开始学习")
+            self.click("重新考察")
+            self.app.text_area[0].input("我先尝试一道简单的练习。")
+            self.click("提交并自查")
+            self.app.run()
+            self.assertTrue(any("简单的练习" in x.value for x in self.app.text))
+            self.assertEqual(len(current.history), 2)
+            self.balance.assert_not_called()
+            self.post.assert_not_called()
+
+    def test_skip_all_and_revise(self):
+        self.click("新手引导")
+        self.click("暂时都不确定，直接看看面试流程")
+        self.click("修改第2步")
+        self.app.radio[0].set_value("社团")
+        self.click("下一步")
+        for _ in range(5):
+            self.click("我还不清楚")
+        self.assertIn("协作沟通", self.state["prep_plan"]["areas"])
+        self.post.assert_not_called()
+
     def test_plan_launch_and_clarification(self):
         self.click("新手引导")
-        self.app.text_area[2].input(
+        self.app.text_area[1].input(
             "求职意向：算法实习生\n大三 专业：数学\n科研项目：图书分类"
         )
-        self.app.text_area[1].input("熟悉分类指标")
+        self.app.text_area[2].input("熟悉分类指标")
+        self.click("提取简历信息")
+        self.click("我还不清楚")
+        self.click("我还不清楚")
         self.app.number_input[0].set_value(1)
+        self.click("下一步")
         self.click("生成准备指南")
         self.post.assert_not_called()
         self.click("按照推荐方案开始训练")
@@ -266,8 +313,14 @@ class InterviewTests(unittest.TestCase):
 
     def test_preparation_and_library(self):
         self.click("新手引导")
-        self.app.text_input[0].input("算法实习生")
+        self.click("我还不清楚")
+        self.click("我还不清楚")
+        self.app.text_area[0].input("算法实习生")
+        self.click("下一步")
+        self.click("我还不清楚")
         self.app.text_area[0].input("NLL 模型")
+        self.click("下一步")
+        self.click("我还不清楚")
         self.click("生成准备指南")
         self.click("立即练习")
         turn = self.media.call_args.kwargs["data"]["turn"]
@@ -495,9 +548,14 @@ class InterviewTests(unittest.TestCase):
         self.assertEqual(len(self.state["interview"].history), 1)
 
     def test_empty_form(self):
-        self.start(" ")
+        self.start(" ", " ")
+        self.assertTrue(self.state["interview"].question)
+        self.post.assert_not_called()
+
+    def test_invalid_form(self):
+        self.start("。。。")
         self.assertTrue(self.app.error)
-        self.start(resume=" ")
+        self.start(resume="。。。")
         self.assertTrue(self.app.error)
         self.balance.assert_not_called()
         self.post.assert_not_called()

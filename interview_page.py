@@ -18,6 +18,8 @@ from interview_session import (
 from interviewer import MAX_ANSWER, has_content
 from voice_input import voice_input, request_devices, dictation
 from coaching import hint
+from exploration_ui import show_tasks, show_map
+from exploration import GENERAL, NO_RESUME, make_map
 from training import ROUTES, DIMENSIONS, UNTESTED, targeted_question
 from resume_input import MAX_RESUME, MAX_UPLOAD_BYTES, parse_resume
 
@@ -35,20 +37,24 @@ def start(round_id, attempt):
     position = state[f"position_{round_id}"].strip()
     uploaded = state.get(f"word_{round_id}")
     try:
-        if not has_content(position) or len(position) > MAX_POSITION:
+        if (position and not has_content(position)) or len(position) > MAX_POSITION:
             raise ValueError(f"请填写意向岗位，最多 {MAX_POSITION} 字。")
         if uploaded is not None and uploaded.size > MAX_UPLOAD_BYTES:
             raise ValueError("Word 文档不能超过 2 MiB。")
-        resume = parse_resume(
-            state[f"resume_{round_id}"],
-            uploaded.getvalue() if uploaded is not None else None,
+        raw = state[f"resume_{round_id}"]
+        resume = (
+            parse_resume(raw, uploaded.getvalue() if uploaded is not None else None)
+            if raw.strip() or uploaded
+            else NO_RESUME
         )
+        position = position or GENERAL
     except ValueError as exc:
         state.interview_error = str(exc)
         return
     state.interview = Interview(
         position,
         resume,
+        areas=make_map(position, project=resume if resume != NO_RESUME else ""),
         text_mode=state.get(f"mode_{round_id}") == "文字面试",
         coach=state.get(f"style_{round_id}") == "教练模式",
         monitor=bool(state.get(f"monitor_{round_id}"))
@@ -156,6 +162,8 @@ def process_pending():
         with st.spinner(
             "正在生成复盘…"
             if current.finished
+            else "正在准备本地探索题…"
+            if current.local
             else "正在核对额度并准备问题…"
             if not current.history
             else "面试官正在准备下一题…"
@@ -167,6 +175,9 @@ def process_pending():
                 if current.deadline and not current.history:
                     state.pop("prep_material", None)
                     state.pop("prep_profile", None)
+                    state.pop("guide_answers", None)
+                    state.pop("guide_step", None)
+                    state.pop("auto_fields", None)
         return
     except api.QuotaError as exc:
         state.interview_error = str(exc)
@@ -192,7 +203,7 @@ def process_pending():
 def setup_form():
     state = st.session_state
     number = state.round_id
-    st.title("准备一场模拟面试", anchor=False)
+
     st.caption("30 分钟 · 请先脱敏 · 刷新会清空进度")
     request_devices()
     with st.expander("使用说明、隐私与费用"):
@@ -215,13 +226,15 @@ def setup_form():
     if not notice and not api.configured_key():
         notice = "尚未配置 DeepSeek，简历面试暂不可用。"
     if notice:
-        st.warning(notice + " 可直接选择上方「单题练习」，无需简历。")
+        st.warning(notice + " 仍可开始第一次面试，使用本地探索题。")
         if state.interview_error:
             st.error(state.interview_error)
         st.button("重新检查可用状态")
         if not state.attempt:
             return
-    with st.container(border=True, key="setup"):
+    with st.expander(
+        "直接模拟面试 · 岗位和简历均可选", expanded=bool(state.interview_error)
+    ):
         mode = st.radio(
             "面试方式", ["语音面试", "文字面试"], horizontal=True, key=f"mode_{number}"
         )
@@ -336,6 +349,11 @@ def conversation():
                 mime="text/plain",
                 on_click="ignore",
             )
+        if current.history and current.areas:
+            if current.local and not current.report:
+                build_report(current, state, brief=True)
+            show_map(current)
+            show_tasks(current)
         if current.report:
             if current.report.get("partial"):
                 st.warning(
@@ -446,6 +464,7 @@ def conversation():
                     on_submit=answer,
                     args=(state.round_id, count),
                 )
+            show_map(current)
         else:
             st.caption("回答已保留。重试只会请求下一题。")
             if st.button("改用本地备用追问"):
@@ -544,6 +563,8 @@ def show_report(report):
                 if card["knowledge"]:
                     st.text(card["knowledge"])
                 st.text(card["template"] or hint(card["question"], card["position"]))
+            if st.session_state.interview.local:
+                continue
             if st.toggle(
                 "重新回答原题或尝试变式题",
                 key=f"open_training_{st.session_state.round_id}_{i}",
@@ -677,7 +698,9 @@ def library(section):
     cards = st.session_state.get("review_cards", [])
     knowledge = section == "知识库"
     items = [
-        (i, c) for i, c in enumerate(cards) if c["topic" if knowledge else "exercise"]
+        (i, c)
+        for i, c in enumerate(cards)
+        if not c.get("superseded") and c["topic" if knowledge else "exercise"]
     ]
     if knowledge:
         items = list({c["topic"].strip().casefold(): (i, c) for i, c in items}.values())

@@ -2,12 +2,14 @@
 
 import re
 import streamlit as st
-from interviewer import has_content
+import deepseek_api as api
+import demo_limits
+from exploration import CATALOG, GENERAL, NO_RESUME, make_map, stages
 from coaching import EXAMPLES
 from voice_input import dictation
+from interviewer import has_content
 from planning import extract, recommend
 from resume_input import parse_resume, MAX_UPLOAD_BYTES
-from interviewer import MAX_ANSWER
 from interview_session import Interview
 from supervision import Supervisor
 
@@ -63,6 +65,12 @@ TOPICS = [
         "说清障碍、方案取舍及可观察的验证指标。",
     ),
 ]
+UNFAMILIAR = (
+    "拆解陌生问题",
+    "先说能确定的条件，再说不确定的地方，最后提出验证方法。",
+    "遇到完全陌生的任务，你会先问什么？",
+    "有没有说清为什么要问这个条件？",
+)
 INTRO = (
     "一分钟自我介绍",
     "用一句话说清目标岗位，选一段相关课程或实践经历，最后说明它与岗位的联系。",
@@ -103,6 +111,17 @@ def plan(role, background, project, first, days, jd=""):
                 found.append((card, f"{source}中提到了「{match[0]}」"))
                 break
     opening = (INTRO, "先准备开场，再进入追问")
+    exploratory = role == GENERAL or role.endswith("面试探索")
+    if exploratory:
+        opening = (
+            (
+                INTRO[0],
+                "说说正在学什么、尝试过的一件小事和想继续探索的方向。",
+                "你希望新同学先了解你哪一面？",
+                "有一个具体例子吗？能分清做过的事和将来的打算吗？",
+            ),
+            "从熟悉的事情说起",
+        )
     project_card = (
         (PROJECT, "练习讲清项目分工")
         if project.strip()
@@ -110,6 +129,8 @@ def plan(role, background, project, first, days, jd=""):
     )
     found.sort(key=lambda pair: not pair[1].startswith("岗位要求"))
     core = found[:2] or [(ROLE, "先从岗位要求中选出准备重点")]
+    if exploratory and not found:
+        core = [(UNFAMILIAR, "没有目标岗位也能练习")]
     cards = [opening, *core, project_card] if first else [*core, project_card, opening]
     return cards[: 2 if days == 1 else 3 if days <= 3 else 4]
 
@@ -133,7 +154,8 @@ def launch_plan(version):
     state.interview_error = ""
     state.leaving = False
     active_voice = state.get("plan_input") != "文字面试"
-    monitor = active_voice and state.get("plan_monitor", True)
+    local = state.get("local_plan", False)
+    monitor = active_voice and not local and state.get("plan_monitor", True)
     state.supervisor = Supervisor() if monitor else None
     state.interview = Interview(
         plan["role"],
@@ -145,106 +167,282 @@ def launch_plan(version):
         level=plan["level"],
         minutes=plan["minutes"],
         days=plan["days"],
+        areas=plan["areas"],
+        local=local,
+        guided=True,
     )
     state.pending = "question"
 
 
+QUESTIONS = [
+    ("background", "你现在大几，学什么专业？", "例如，大二，计算机科学", 80),
+    (
+        "scene",
+        "你准备参加什么类型的面试？",
+        ["实习", "科研", "保研", "社团", "其他"],
+        0,
+    ),
+    ("role", "有没有具体的目标岗位或方向？", "例如，算法实习生", 80),
+    (
+        "experience",
+        "之前参加过面试吗？",
+        ["还没面试过", "参加过一两次", "参加过多次"],
+        0,
+    ),
+    ("project", "做过哪些项目、课程作业或实验？", "没有项目也可以讲一次自学经历", 600),
+    ("days", "距离面试还有多久？", "填写剩余天数，今天填 1", 0),
+    ("worry", "你目前最担心什么？", "例如，听不懂术语、说不清自己的贡献", 160),
+]
+
+
+def move(step, skip=False):
+    state = st.session_state
+    if state.get("guide_step", 0) != step or state.section != "新手引导":
+        return
+    profile = state.guide_answers
+    field = QUESTIONS[step][0]
+    profile[field] = "" if skip else state.get("entry_" + field) or ""
+    if field == "role":
+        profile["jd"] = state.get("entry_jd", "").strip()
+    step += 1
+    while step < len(QUESTIONS) and QUESTIONS[step][0] in state.get("auto_fields", []):
+        step += 1
+    state.guide_step = step
+    state.pop("prep_plan", None)
+
+
+def import_material():
+    state = st.session_state
+    doc = state.get("entry_doc")
+    try:
+        if doc and doc.size > MAX_UPLOAD_BYTES:
+            raise ValueError("Word 文档不能超过 2 MiB。")
+        resume = parse_resume(
+            state.get("entry_resume", ""), doc.getvalue() if doc else None
+        )
+    except ValueError as exc:
+        state.guide_error = str(exc)
+        return
+    profile = state.guide_answers
+    profile["resume"] = resume
+    state.auto_fields = []
+    for field, value in zip(("role", "background", "project"), extract(resume)):
+        if value:
+            profile[field] = value
+            state.auto_fields.append(field)
+            state.pop("entry_" + field, None)
+    profile["jd"] = state.get("entry_import_jd", "")
+    state.guide_step = int("background" in state.auto_fields)
+    state.pop("prep_plan", None)
+
+
+def set_step(step):
+    state = st.session_state
+    state.auto_fields = []
+    state.guide_step = step
+    state.pop("prep_plan", None)
+
+
+def wizard(step, profile):
+    state = st.session_state
+    field, question, options, limit = QUESTIONS[step]
+    st.title("先认识一下你", anchor=False)
+    st.progress(step / 7, text=f"第 {step + 1} 步，共 7 步 · 每步都可以跳过")
+    with st.container(border=True):
+        st.subheader(question, anchor=False)
+        key = "entry_" + field
+        if isinstance(options, list):
+            prior = profile.get(field)
+            st.radio(
+                question,
+                options,
+                index=options.index(prior) if prior in options else None,
+                key=key,
+                label_visibility="collapsed",
+            )
+        elif field == "days":
+            st.number_input(
+                "剩余天数（今天填 1）",
+                1,
+                365,
+                value=profile.get(field) or None,
+                key=key,
+            )
+        else:
+            state.setdefault(key, profile.get(field, ""))
+            targets = {key: (field_label(field), limit)}
+            if field == "role":
+                state.setdefault("entry_jd", profile.get("jd", ""))
+                targets["entry_jd"] = ("岗位要求", 1200)
+            dictation("intro_" + field, targets)
+            st.text_area(
+                question,
+                max_chars=limit,
+                key=key,
+                placeholder=options,
+                height=95,
+                label_visibility="collapsed",
+            )
+            if field == "role":
+                with st.expander("有岗位要求？可粘贴 JD"):
+                    st.text_area("岗位要求", max_chars=1200, key="entry_jd")
+        with st.container(horizontal=True):
+            st.button(
+                "下一步" if step < 6 else "生成准备指南",
+                key=f"next_{step}",
+                type="primary",
+                on_click=move,
+                args=(step,),
+            )
+            st.button(
+                "我还不清楚", key=f"skip_{step}", on_click=move, args=(step, True)
+            )
+            if step:
+                st.button(
+                    "上一步", key=f"back_{step}", on_click=set_step, args=(step - 1,)
+                )
+    if step == 0:
+        with st.expander("已有简历？导入后跳过已知问题"):
+            dictation(
+                "intro_resume",
+                {"entry_resume": ("简历", 8000), "entry_import_jd": ("岗位要求", 1200)},
+            )
+            st.text_area("粘贴脱敏简历", key="entry_resume", max_chars=8000)
+            st.file_uploader("或上传 Word 简历", type=["docx"], key="entry_doc")
+            st.text_area("岗位要求（选填）", key="entry_import_jd", max_chars=1200)
+            st.button("提取简历信息", on_click=import_material)
+        if state.get("guide_error"):
+            st.error(state.pop("guide_error"))
+        st.button("暂时都不确定，直接看看面试流程", on_click=set_step, args=(7,))
+    st.caption("不需要简历或项目。引导不调用模型，请只填写脱敏信息。")
+
+
+def field_label(field):
+    return {
+        "role": "目标岗位",
+        "worry": "最担心的问题",
+        "project": "项目或作业",
+        "background": "年级与专业",
+    }[field]
+
+
+def build_plan(profile):
+    state = st.session_state
+    scene = profile.get("scene") or ""
+    role = profile.get("role", "").strip() or (scene + "面试探索" if scene else GENERAL)
+    background = profile.get("background", "").strip()
+    project = profile.get("project", "").strip()
+    if project in ("没有", "无", "没有项目", "无项目", "没做过", "暂无"):
+        project = ""
+    jd = profile.get("jd", "")
+    worry = profile.get("worry", "").strip()
+    days = profile.get("days") or 7
+    experience = profile.get("experience") or "还没面试过"
+    first = experience == "还没面试过"
+    state.prep_profile = (role, background, project, first, days)
+    resume = profile.get("resume", "")
+    extra = [x for x in (background, project) if x and x not in resume]
+    state.prep_material = "；".join(filter(None, [resume, *extra])) or NO_RESUME
+    state.prep_cards = plan(role, background, project, first, days, jd)
+    rec = recommend(
+        state.prep_profile,
+        jd,
+        [c[0][0] for c in state.prep_cards],
+        QUESTIONS[3][2].index(experience),
+    )
+    rec["areas"] = make_map(
+        role, background, project + " " + profile.get("resume", ""), jd, scene, worry
+    )
+    if not profile.get("role", "").strip():
+        rec["materials"] = "准备一句开场、一件小事和一个想问的问题。可以不带简历。"
+        rec["scope"] = (
+            "先了解" + "、".join(rec["areas"]) + "，再从一次学习经历中练习解释原因。"
+        )
+        rec["focus"] = "、".join(rec["areas"]) + (
+            "。岗位要求摘录 " + jd[:140] if jd else ""
+        )
+    rec["focus"] += (
+        "。场景 " + (scene or "通用探索") + "。担心 " + (worry or "尚未说明")
+    )
+    state.prep_plan = rec
+    state.prep_version = state.get("prep_version", 0) + 1
+    state.pop("prep_active", None)
+
+
 def guide():
     state = st.session_state
-    st.title("我的面试准备方案", anchor=False)
-    st.caption("填写岗位或导入脱敏简历。生成方案不调用模型。编辑信息后请重新生成。")
-    previous = state.get("prep_profile", ("", "", "", True, 3))
-    with st.container(border=True):
-        targets = {
-            "prep_role": ("目标岗位", 80),
-            "prep_background": ("年级与专业", 80),
-            "prep_project": ("项目、科研或实习", MAX_ANSWER),
-            "prep_jd": ("岗位要求", 1200),
-            "prep_resume": ("简历", 8000),
-        }
-        for key, value in zip(targets, previous[:3]):
-            state.setdefault(key, value)
-        state.setdefault("prep_jd", state.get("prep_jd_snapshot", ""))
-        with st.expander("语音填写准备信息"):
-            dictation("prep", targets)
-        role = st.text_input("目标岗位", key="prep_role", max_chars=80)
-        background = st.text_input(
-            "年级与专业（选填）", key="prep_background", max_chars=80
-        )
-        project = st.text_area(
-            "项目、科研或实习经历（选填）", key="prep_project", max_chars=600
-        )
-        jd = st.text_area("岗位要求 JD（选填）", key="prep_jd", max_chars=1200)
-        with st.expander("从简历提取信息"):
-            raw = st.text_area("粘贴脱敏简历", key="prep_resume", max_chars=8000)
-            doc = st.file_uploader("或上传 Word 简历", type=["docx"], key="prep_file")
-            st.caption("自动识别目标岗位、年级、专业和项目线索，手填信息优先。")
-        experience = st.radio(
-            "面试经验",
-            ["还没面试过", "参加过一两次", "参加过多次"],
-            horizontal=True,
-            index=state.get("prep_experience", 0),
-        )
-        first = experience == "还没面试过"
-        days = st.number_input("还有几天面试（今天面试填 1）", 1, 365, previous[4])
-        submit = st.button("生成准备指南", type="primary")
-    if submit:
-        try:
-            if doc and doc.size > MAX_UPLOAD_BYTES:
-                raise ValueError("Word 文档不能超过 2 MiB。")
-            resume = (
-                parse_resume(raw, doc.getvalue() if doc else None)
-                if raw.strip() or doc
-                else ""
-            )
-        except ValueError as exc:
-            st.error(str(exc))
-            return
-        auto_role, auto_bg, auto_project = extract(resume)
-        role, background, project = (
-            role.strip() or auto_role,
-            background.strip() or auto_bg,
-            project.strip() or auto_project,
-        )
-        if not has_content(role):
-            st.error("请填写目标岗位。")
-            return
-        state.prep_experience = ["还没面试过", "参加过一两次", "参加过多次"].index(
-            experience
-        )
-        state.prep_profile = (role.strip(), background, project, first, days)
-        state.prep_jd_snapshot = jd.strip()
-        state.prep_material = (
-            resume
-            or "；".join(filter(None, [background, project]))
-            or "未提供个人经历，请从课程和岗位基础切入，不假定项目经验。"
-        )
-        state.prep_cards = plan(role, background, project, first, days, jd)
-        state.prep_plan = recommend(
-            state.prep_profile,
-            jd,
-            [c[0][0] for c in state.prep_cards],
-            state.prep_experience,
-        )
-        state.prep_version = state.get("prep_version", 0) + 1
-        state.pop("prep_active", None)
-    if "prep_profile" not in state:
+    profile = state.setdefault("guide_answers", {})
+    step = state.setdefault("guide_step", 0)
+    if step < 7:
+        wizard(step, profile)
         return
+    if "prep_plan" not in state:
+        build_plan(profile)
     role, background, project, first, days = state.prep_profile
     rec = state.prep_plan
+    st.title("第一次面试会发生什么？", anchor=False)
+    st.text(
+        " · ".join(
+            filter(
+                None,
+                [role, background, f"{days} 天" if profile.get("days") else "日期待定"],
+            )
+        )
+    )
+    st.caption("以下是常见可能性，具体环节以实际通知为准。")
+    st.table(
+        [
+            dict(环节=s, 面试官想了解=p, 可以准备=m)
+            for s, p, m in stages(profile.get("scene"), rec["areas"])
+        ]
+    )
+    if profile.get("jd"):
+        st.markdown("**你提供的岗位要求**")
+        st.text(profile["jd"])
+    st.markdown("**容易忽略的细节**")
+    st.write("• 简历里的术语可能被追问。试着用自己的话解释为什么用它。")
+    st.write(
+        "• 讲清自己做了什么。团队结果和个人贡献要分开说。"
+        if project
+        else "• 没有项目也可以讲作业或自学经历，说清遇到的困难和尝试。"
+    )
+    if "实验设计" in rec["areas"]:
+        st.write("• 结果变好时，还要想想怎样排除其他变化的影响。")
+    st.write("• 答不上来时，可以先复述题意，再说自己能确定的部分。")
+    st.subheader("个人考察地图", anchor=False)
+    st.table(
+        [
+            dict(方向=name, 可能涉及=CATALOG[name].points, 依据=source, 状态="尚未考察")
+            for name, source in rec["areas"].items()
+        ]
+    )
+    with st.expander("修改入门回答"):
+        for i, (key, title, _, _) in enumerate(QUESTIONS):
+            st.text(f"{title}  {profile.get(key) or '还不清楚'}")
+            st.button("修改第" + str(i + 1) + "步", on_click=set_step, args=(i,))
     st.subheader("推荐方案", anchor=False)
-    st.text(f"{role} · {background or '年级专业未填'} · {days} 天")
+    st.button("返回修改", on_click=set_step, args=(0,))
     for title, key in (
-        ("可能的面试流程", "flow"),
         ("考察范围", "scope"),
         ("材料清单", "materials"),
         ("准备优先级", "schedule"),
     ):
         st.markdown(f"**{title}**")
-        st.text(rec[key])
+        st.text(
+            rec[key]
+            if key != "schedule" or profile.get("days")
+            else "日期未定。先练一分钟开场，再选地图中最陌生的一项。"
+        )
     st.markdown("**推荐训练**")
     st.text(f"{rec['style']} · {rec['level']} · {rec['minutes']} 分钟")
     st.text(rec["focus"])
+    available = not demo_limits.check_capacity(1) and bool(api.configured_key())
+    st.checkbox(
+        "使用本地探索题，不调用模型",
+        value=not available,
+        disabled=not available,
+        key="local_plan",
+    )
     with st.expander("核对本场材料与训练方式"):
         st.text(state.prep_material)
         st.radio(
@@ -252,7 +450,9 @@ def guide():
         )
         st.checkbox("语音双模型监督", value=True, key="plan_monitor")
     st.caption(
-        "开始后按生成时的方案训练。追问会把上方材料交给 DeepSeek。默认语音监督会发送未提交转写片段，可能计费。"
+        "本地探索使用固定题目和规则，语音识别可能使用浏览器在线服务。"
+        if state.local_plan
+        else "追问会把上方材料交给 DeepSeek。默认语音监督会发送未提交转写片段，可能计费。"
     )
     st.button(
         "按照推荐方案开始训练",

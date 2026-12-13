@@ -2,7 +2,7 @@ import unittest
 from concurrent.futures import Future
 from unittest.mock import patch
 from supervision import Supervisor, classify, LIMIT
-from preparation import plan, INTRO, PROJECT, ROLE, COURSE, TOPICS
+from preparation import plan, INTRO, PROJECT, ROLE, COURSE, UNFAMILIAR, TOPICS
 from coaching import EXAMPLES, TEACHING, hint
 import deepseek_api as api
 
@@ -68,7 +68,9 @@ class SupervisorTests(unittest.TestCase):
             self.assertEqual(classify("dummy", "问题", "回答", 108), "skip")
 
     def test_beginner_guidance(self):
-        topics = {t[0] for t in (INTRO, PROJECT, ROLE, COURSE)} | {t[1] for t in TOPICS}
+        topics = {t[0] for t in (INTRO, PROJECT, ROLE, COURSE, UNFAMILIAR)} | {
+            t[1] for t in TOPICS
+        }
         self.assertEqual(topics, set(EXAMPLES))
         self.assertIn("后端实习生", hint("请先介绍自己", "后端实习生", True))
         self.assertIn("样本", hint("如何区分误报与漏报？", "算法"))

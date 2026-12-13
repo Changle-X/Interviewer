@@ -17,10 +17,24 @@ def reset_round(practice=True):
     state = st.session_state
     for key in list(state):
         if key.startswith(
-            ("draft_", "check_", "position_", "resume_", "word_", "reply_")
+            (
+                "draft_",
+                "check_",
+                "position_",
+                "resume_",
+                "word_",
+                "reply_",
+                "entry_",
+                "learn_",
+                "correct_",
+            )
         ):
             del state[key]
     for key in (
+        "guide_step",
+        "guide_answers",
+        "auto_fields",
+        "guide_error",
         "prep_material",
         "prep_profile",
         "prep_plan",
@@ -142,7 +156,7 @@ def interview_home():
     current = st.session_state.interview
     section = st.session_state.section
     with st.container(horizontal=True, vertical_alignment="center"):
-        brand("简历面试")
+        brand("面试探索")
         if section:
             st.button("返回首页", on_click=open_library, args=("",))
         elif current and not current.finished:
@@ -197,6 +211,14 @@ def interview_home():
                     "返回首页", on_click=reset_round, args=(False,), type="tertiary"
                 )
     else:
+        st.title("陪你迈出面试第一步。", anchor=False)
+        st.write("不知道面试会问什么？从一次没有压力的练习开始，找到下一步的准备方向。")
+        st.button(
+            "开始我的第一次面试",
+            type="primary",
+            on_click=open_library,
+            args=("新手引导",),
+        )
         interview_page.setup_form()
 
 
