@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 
 import deepseek_api as api
-from diagnostics import CACHE, INDEX, disclosed
+from diagnostics import CACHE, INDEX, disclosed, findings, observations
 from exploration import make_map, map_evidence, tasks
 from interview_session import Interview, build_report, generate_next, report_markdown
 from preparation import plan
@@ -138,6 +138,77 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(len(tasks(c)), 2)
         self.assertNotEqual(tasks(c)[0]["id"], tasks(c)[1]["id"])
         self.assertEqual(report_markdown(c).count("## 第 1 题\n"), 1)
+
+    @patch("demo_limits.reserve", return_value="")
+    @patch.object(api, "_request")
+    def test_retry_keeps_both_gaps_when_model_selects_second(self, request, reserve):
+        c = sample()
+        c.history = [
+            dict(
+                question="怎样检查查询？",
+                answer="我不知道如何选择索引。也不知道怎么排除缓存影响。",
+            )
+        ]
+        state = {}
+        build_report(c, state, brief=True)
+        request.return_value = dict(
+            overall="核对缓存。", turns=[feedback(1, "Q1-S2", "缓存")]
+        )
+        build_report(c, state)
+        self.assertEqual(len(c.report["turns"]), 1)
+        self.assertEqual({x["topic"] for x in findings(c.report)}, {INDEX, CACHE})
+        self.assertEqual({t["title"] for t in tasks(c)}, {INDEX, CACHE})
+        self.assertEqual(
+            {x["topic"] for x in state["review_cards"] if not x.get("superseded")},
+            {INDEX, CACHE},
+        )
+        self.assertIn(INDEX, report_markdown(c))
+        reserve.assert_called_once()
+
+    def test_correction_preserves_previous_interview_card(self):
+        state = {}
+        first, second = sample(), sample()
+        build_report(first, state, brief=True)
+        build_report(second, state, brief=True)
+        second.correct(5, "表达困难", state)
+        visible = [x["topic"] for x in state["review_cards"] if not x.get("superseded")]
+        self.assertEqual(visible.count(CACHE), 1)
+        self.assertNotIn(CACHE, str(tasks(second)))
+        self.assertIn(CACHE, str(tasks(first)))
+        first.correct(5, "表达困难", state)
+        self.assertFalse(
+            any(
+                x["topic"] == CACHE and not x.get("superseded")
+                for x in state["review_cards"]
+            )
+        )
+
+    def test_distinguish_personal_gap_from_teammate_and_question(self):
+        for text, topic in [
+            ("队友负责登录，但我不知道怎么判断是否需要索引。", INDEX),
+            ("我以前只写查询，现在我还不清楚如何排除缓存。", CACHE),
+            ("我不知道缓存会不会干扰这次对比。", CACHE),
+            ("如果数据量变大，我不知道如何选择索引。", INDEX),
+        ]:
+            with self.subTest(text=text):
+                gaps = disclosed([dict(answer=text)])
+                self.assertEqual([g["topic"] for g in gaps], [topic])
+                self.assertIn(gaps[0]["quote"], text)
+        for text in (
+            "队友编写查询，不知道索引如何选择。",
+            "缓存会不会影响结果？",
+            "假如我不知道如何排除缓存怎么办？",
+        ):
+            self.assertFalse(disclosed([dict(answer=text)]))
+
+    def test_negative_or_team_evidence_is_not_a_strength(self):
+        for text in (
+            "我没有固定数据，也没做到只改一个条件。",
+            "队友固定输入，只改变日期格式。",
+            "我不清楚 WHERE a AND b 是否要求同时满足。",
+        ):
+            with self.subTest(text=text):
+                self.assertFalse(list(observations([dict(answer=text)])))
 
     def test_no_false_disclosure(self):
         for text in (

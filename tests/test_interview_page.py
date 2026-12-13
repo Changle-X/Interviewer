@@ -58,7 +58,8 @@ class InterviewTests(unittest.TestCase):
             "requests.post",
             side_effect=[reply({"question": q}) for q in QUESTIONS] + [reply(REPORT)],
         )
-        self.app = AppTest.from_file(APP).run()
+        # 首次渲染准备指南的表格时，部分环境加载依赖会超过默认的 3 秒。
+        self.app = AppTest.from_file(APP, default_timeout=10).run()
         self.state = self.app.session_state
         self.assertFalse(self.app.exception)
         self.balance.assert_not_called()
@@ -350,6 +351,39 @@ class InterviewTests(unittest.TestCase):
             self.assertEqual(sum(t.value == topic for t in self.app.text), 1)
         self.post.assert_called()
         self.assertEqual(self.post.call_count, 7)
+
+    def test_corrected_card_can_be_saved_again_from_guide(self):
+        from tests.test_backend_report import INDEX, ROLE
+
+        self.click("新手引导")
+        self.click("暂时都不确定，直接看看面试流程")
+        self.app.checkbox(key="local_plan").check().run()
+        self.click("按照推荐方案开始训练")
+        self.answer("我负责课程项目里的查询，不知道怎么判断是否需要索引。")
+        self.click("结束面试")
+        self.assertIn(INDEX, self.app.code[0].value)
+        self.app.selectbox[0].select("表达困难").run()
+        self.click("返回首页")
+        self.click("新手引导")
+        self.click("我还不清楚")
+        self.click("我还不清楚")
+        self.app.text_area[0].input(ROLE)
+        self.click("下一步")
+        for _ in range(4):
+            self.click("我还不清楚")
+        index = next(
+            i
+            for i, (card, _) in enumerate(self.state["prep_cards"])
+            if card[0] == INDEX
+        )
+        save = self.app.button(key=f"save_prep_{index}")
+        self.assertFalse(save.disabled)
+        save.click().run()
+        self.click("返回首页")
+        self.click("知识库")
+        self.assertEqual(sum(t.value == INDEX for t in self.app.text), 1)
+        self.post.assert_not_called()
+        self.balance.assert_not_called()
 
     def test_skip_all_and_revise(self):
         self.click("新手引导")

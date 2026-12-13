@@ -55,7 +55,7 @@ DEEPSEEK_API_KEY = "你的密钥"
 python -m unittest discover -s tests
 ```
 
-115 个测试，全部用替身模拟 HTTP，无需密钥。覆盖引导、限额、多轮问答、复盘重试、错题收录、重复提交和异常响应。装了 Node.js 22+ 还可以跑 `node --test tests/voice_input.test.mjs`。
+120 个测试，全部用替身模拟 HTTP，无需密钥。覆盖引导、限额、多轮问答、复盘重试、错题收录、重复提交和异常响应。装了 Node.js 22+ 还可以跑 `node --test tests/voice_input.test.mjs`。
 
 ## 隐私与限制
 

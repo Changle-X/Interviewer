@@ -529,7 +529,7 @@ def guide():
                 st.write(steps)
                 st.markdown("**面试官想听什么**")
                 st.write(knowledge)
-            saved = any(c["topic"] == topic for c in cards)
+            saved = any(not c.get("superseded") and c["topic"] == topic for c in cards)
             with st.container(horizontal=True):
                 if st.button("立即练习", key=f"practice_prep_{i}"):
                     state.prep_active = topic

@@ -34,11 +34,19 @@ def disclosed(history, corrections=()):
         seen = set()
         method = None
         for sentence in re.findall(r"[^。！？；\n]+[。！？；]*", answer):
-            if re.search(HISTORICAL, sentence):
-                continue
+            # 上文的主体和时间限制延续到下一分句，直到出现明确的本人陈述。
+            excluded = False
             for clause in re.split("[，,]", sentence):
-                if not re.search(UNCERTAIN, clause) or re.search(
-                    r"会不会|不能说不|并不认为|不代表不|不会有|不会再", clause
+                if re.search(HISTORICAL, clause):
+                    excluded = True
+                elif re.match(
+                    r"\s*(?:但是|但|而|不过|可是)?(?:现在|目前)?我(?!们)", clause
+                ):
+                    excluded = False
+                if (
+                    excluded
+                    or not re.search(UNCERTAIN, clause.replace("会不会", ""))
+                    or re.search(r"不能说不|并不认为|不代表不|不会有|不会再", clause)
                 ):
                     continue
                 if re.search(
@@ -94,18 +102,30 @@ def observations(history):
     """记录局部有据可查的知识点，不将口述方案等同于已完成验证。"""
     for n, t in enumerate(history, 1):
         answer = t["answer"]
-        if (
-            re.search(r"\bWHERE\b.+\bAND\b", answer, re.I)
-            and re.search("同时|都满足|均满足", answer)
-            and not re.search(
-                "不(?:用|需要|是|必|要求)同时|或者|看不懂|不懂AND|队友写", answer, re.I
+        # 不跨句拼接不同主体的证据，也保留前一句正面回答后的局部自述困难。
+        sentences = [
+            part
+            for part in re.split(r"[。！？；\n]", answer)
+            if not re.search(
+                r"队友|同学|别人|他们|不知道|不清楚|不确定|不理解|没理解|没(?:有)?(?:做到|能)?(?:固定|控制|保持|只改)|未(?:能)?(?:固定|控制|保持|只改)",
+                part,
             )
+        ]
+        if any(
+            re.search(r"(?<![A-Za-z0-9_])WHERE\b.+\bAND\b", part, re.I)
+            and re.search("同时|都满足|均满足", part)
+            and not re.search(
+                "不(?:用|需要|是|必|要求)同时|或者|看不懂|不懂AND|是否同时", part, re.I
+            )
+            for part in sentences
         ):
             yield n, "SQL 条件组合", "说明了 AND 的同时匹配条件"
         if re.search("参数.{0,5}绑定|绑定.{0,5}参数|参数化查询", answer):
             yield n, "SQL 参数绑定", "已提及"
-        if re.search("固定|同一|相同", answer) and re.search(
-            "只改|只变|两种格式|保持不变", answer
+        if any(
+            re.search("固定|同一|相同", part)
+            and re.search("只改|只变|两种格式|保持不变", part)
+            for part in sentences
         ):
             yield n, "控制变量", "提出了对照思路，实际效果待验证"
 
@@ -181,6 +201,8 @@ def combine(rows, previous, history, corrections):
                         or "缓存键" in old[field]
                     ):
                         gap[field] = old[field]
+            if old.get("related"):
+                gap["related"] = old["related"]
             grouped[n] = gap
         else:
             old.setdefault("related", []).append(gap)

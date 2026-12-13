@@ -94,7 +94,7 @@ class Interview:
             if p["turn"] == n:
                 p.update(reason=kind, confirmed=True, shown=False)
         if self.report:
-            finalize_report(self, state, self.report, changed=n)
+            finalize_report(self, state, self.report)
 
     @property
     def can_review(self) -> bool:
@@ -358,11 +358,12 @@ def build_report(interview: Interview, state, *, brief=False) -> None:
     finalize_report(interview, state, report)
 
 
-def finalize_report(interview, state, report, changed=None):
-    outdated = {
+def finalize_report(interview, state, report):
+    # 重试和纠正都只更新本场的引用。同场多题共用一张卡时只计一次。
+    previous = {
         r["card_index"]
-        for r in findings(interview.report or report)
-        if "card_index" in r and (changed is None or r["turn"] == changed)
+        for r in findings(interview.report or {"turns": []})
+        if "card_index" in r
     }
     apply_reasons(interview, report)
     report["turns"].sort(key=lambda r: r["turn"])
@@ -397,8 +398,13 @@ def finalize_report(interview, state, report, changed=None):
         if index == len(cards):
             cards.append(card)
         row["card_index"] = index
-    referenced = {r.get("card_index") for r in findings(report)}
-    for index in outdated - referenced:
-        cards[index]["superseded"] = True
+    referenced = {r["card_index"] for r in findings(report) if "card_index" in r}
+    uses = state.setdefault("review_card_uses", {})
+    for index in referenced - previous:
+        uses[index] = uses.get(index, 0) + 1
+    for index in previous - referenced:
+        uses[index] = uses.get(index, 1) - 1
+        if uses[index] == 0:
+            cards[index]["superseded"] = True
     diagnose(interview, report)
     interview.report = report
