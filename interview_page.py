@@ -204,7 +204,9 @@ def setup_form():
     state = st.session_state
     number = state.round_id
 
-    st.caption("30 分钟 · 请先脱敏 · 刷新会清空进度")
+    st.caption(
+        "引导训练按情况推荐时长，最长 30 分钟，可随时结束。请先脱敏，刷新会清空进度。"
+    )
     request_devices()
     with st.expander("使用说明、隐私与费用"):
         st.write(
@@ -589,7 +591,7 @@ def show_report(report):
                 st.text(row["quote"])
             if not good and not report["evidence"][dim]:
                 st.caption(UNTESTED)
-    with st.expander("完整逐题复盘"):
+    with st.expander("重点题目复盘"):
         detailed_report(report)
 
 
@@ -599,7 +601,7 @@ def detailed_report(report):
     st.caption("可在首页的错题集和知识库中查看本会话收录的练习材料。")
     for row in report["turns"]:
         with st.container(border=True):
-            st.caption(f"第 {row['turn']} 题回答摘录")
+            st.caption(f"第 {row['turn']} 题回答摘录 · {row['source']}")
             st.text(row["quote"])
             if row["analysis"]:
                 st.text(row["analysis"])
@@ -615,6 +617,10 @@ def detailed_report(report):
             if row["topic"]:
                 st.text(row["topic"])
                 st.text(row["knowledge"])
+            for extra in row.get("related", []):
+                st.text(extra["topic"] + " · " + extra["source"])
+                st.text(extra["knowledge"])
+                st.text(extra["exercise"])
 
 
 def evaluate(card, draft, task, baseline=None):

@@ -69,6 +69,13 @@ class ExplorationTests(unittest.TestCase):
         self.assertEqual(tasks(c)[0]["action"], "复述题意")
         self.assertEqual(c.history[-1]["answer"], "应该是把它们加起来？")
 
+    def test_different_models_is_not_a_negation(self):
+        c = local("NLL")
+        c.answer("我学数学。")
+        generate_next(c)
+        c.answer("我用它来比较不同模型的好坏，数值越小越好。")
+        self.assertTrue(c.probes[0]["shown"])
+
     def test_negative_answer_does_not_establish_mastery(self):
         c = local("NLL")
         c.answer("我学数学。")

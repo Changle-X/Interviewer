@@ -4,17 +4,32 @@ import re
 import streamlit as st
 import deepseek_api as api
 import demo_limits
-from exploration import CATALOG, GENERAL, NO_RESUME, make_map, stages
+from exploration import CATALOG, GENERAL, NO_RESUME, make_map, stages, preferred_areas
+from diagnostics import GUIDES, INDEX, CACHE
 from coaching import EXAMPLES
 from voice_input import dictation
 from interviewer import has_content
-from planning import extract, recommend
+from planning import extract, recommend, sql_context
 from resume_input import parse_resume, MAX_UPLOAD_BYTES
 from interview_session import Interview
 from supervision import Supervisor
 
 # 关键词、主题、讲解、练习、核对要点
 TOPICS = [
+    (
+        "索引|数据库查询|查询接口",
+        INDEX,
+        GUIDES[INDEX][2],
+        GUIDES[INDEX][3],
+        "说出筛选条件、执行计划和对照方法，区分计划与实测结果。",
+    ),
+    (
+        "缓存|redis",
+        CACHE,
+        GUIDES[CACHE][2],
+        GUIDES[CACHE][3],
+        "先定位缓存层，再核对命中证据。",
+    ),
     (
         "nll|似然|概率模型",
         "负对数似然",
@@ -97,10 +112,17 @@ ROLE = (
 )
 
 
-def plan(role, background, project, first, days, jd=""):
+def plan(role, background, project, first, days, jd="", worry=""):
     found = []
+    context = sql_context(role, jd)
+    preferences = preferred_areas(worry)
     for pattern, *card in TOPICS:
+        if card[0] == INDEX and context == "backend":
+            pattern += "|SQL"
+        if card[0] == "指标口径" and context in ("backend", "engineering", "algorithm"):
+            pattern = "数据分析|商业分析|转化率"
         for source, value in (
+            ("个人担心", worry),
             ("岗位要求", jd),
             ("目标岗位", role),
             ("项目", project),
@@ -127,11 +149,25 @@ def plan(role, background, project, first, days, jd=""):
         if project.strip()
         else (COURSE, "用课程经历替代实习案例")
     )
-    found.sort(key=lambda pair: not pair[1].startswith("岗位要求"))
+    topic_area = {
+        INDEX: "数据库查询",
+        CACHE: "缓存排查",
+        INTRO[0]: "表达能力",
+        PROJECT[0]: "项目理解",
+        COURSE[0]: "项目理解",
+        "工程排错与验证": "工程排错",
+    }
+
+    def order(pair):
+        area = topic_area.get(pair[0][0])
+        return preferences.index(area) if area in preferences else len(preferences)
+
+    found.sort(key=lambda pair: (order(pair), not pair[1].startswith("岗位要求")))
     core = found[:2] or [(ROLE, "先从岗位要求中选出准备重点")]
     if exploratory and not found:
         core = [(UNFAMILIAR, "没有目标岗位也能练习")]
     cards = [opening, *core, project_card] if first else [*core, project_card, opening]
+    cards.sort(key=order)
     return cards[: 2 if days == 1 else 3 if days <= 3 else 4]
 
 
@@ -356,7 +392,7 @@ def build_plan(profile):
     resume = profile.get("resume", "")
     extra = [x for x in (background, project) if x and x not in resume]
     state.prep_material = "；".join(filter(None, [resume, *extra])) or NO_RESUME
-    state.prep_cards = plan(role, background, project, first, days, jd)
+    state.prep_cards = plan(role, background, project, first, days, jd, worry)
     rec = recommend(
         state.prep_profile,
         jd,
@@ -374,9 +410,11 @@ def build_plan(profile):
         rec["focus"] = "、".join(rec["areas"]) + (
             "。岗位要求摘录 " + jd[:140] if jd else ""
         )
-    rec["focus"] += (
-        "。场景 " + (scene or "通用探索") + "。担心 " + (worry or "尚未说明")
-    )
+    rec["display_focus"] = rec["focus"]
+    if scene:
+        rec["focus"] += "。面试类型为" + scene + "。"
+    if worry:
+        rec["focus"] += "\n用户希望关注的问题\n" + worry
     state.prep_plan = rec
     state.prep_version = state.get("prep_version", 0) + 1
     state.pop("prep_active", None)
@@ -448,7 +486,10 @@ def guide():
         )
     st.markdown("**推荐训练**")
     st.text(f"{rec['style']} · {rec['level']} · {rec['minutes']} 分钟")
-    st.text(rec["focus"])
+    st.text(rec["display_focus"])
+    if profile.get("worry"):
+        st.caption("你希望关注的问题")
+        st.text(profile["worry"])
     available = not demo_limits.check_capacity(1) and bool(api.configured_key())
     st.checkbox(
         "使用本地探索题，不调用模型",

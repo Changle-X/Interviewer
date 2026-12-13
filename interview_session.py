@@ -7,7 +7,16 @@ from time import monotonic
 import deepseek_api as api
 import demo_limits
 from interviewer import require_answer
-from exploration import CAUSES, on_topic, next_probe, record, tasks, status
+from diagnostics import combine, findings
+from exploration import (
+    CAUSES,
+    on_topic,
+    next_probe,
+    record,
+    tasks,
+    status,
+    map_evidence,
+)
 from training import (
     apply_reasons,
     blocked,
@@ -76,7 +85,9 @@ class Interview:
         route = next(
             (label for label, value in CAUSES.items() if value == kind), UNKNOWN
         )
-        self.study_minutes.pop(n, None)
+        self.study_minutes = {
+            key: minutes for key, minutes in self.study_minutes.items() if key[0] != n
+        }
         self.reasons[n] = route
         self.corrections[n] = kind
         for p in self.probes:
@@ -265,10 +276,12 @@ def report_markdown(interview: Interview) -> str:
                 f"第 {p['turn']} 题 · {p['point']}",
                 interview.history[p["turn"] - 1]["answer"] + "\n" + status(p),
             )
+        for n, point, note in map_evidence(interview):
+            block(f"第 {n} 题 · 依据", point + " · " + note)
         for task in tasks(interview):
             block(
-                f"{task['title']} · 约 {interview.study_minutes.get(task['turn'], task['minutes'])} 分钟",
-                "\n".join(task[k] for k in ("step", "lesson", "test")),
+                f"学习任务 · 约 {interview.study_minutes.get(task['id'], task['minutes'])} 分钟",
+                "\n".join(task[k] for k in ("title", "step", "lesson", "test")),
             )
     for dim in DIMENSIONS:
         items = report.get("evidence", {}).get(dim, [])
@@ -287,6 +300,12 @@ def report_markdown(interview: Interview) -> str:
     for row in report["turns"]:
         lines.extend(["", f"## 第 {row['turn']} 题"])
         block("面试原题", interview.history[row["turn"] - 1]["question"])
+        block("来源", row["source"])
+        for extra in row.get("related", []):
+            block(
+                "相关练习",
+                "\n".join((extra["topic"], extra["knowledge"], extra["exercise"])),
+            )
         for key, label in (
             ("quote", "回答摘录"),
             ("analysis", "分析"),
@@ -319,27 +338,36 @@ def build_report(interview: Interview, state, *, brief=False) -> None:
         report = api.interview_report(
             interview.position, interview.history, reasons=interview.reasons
         )
-        report["turns"].extend(metric_rows(interview.history))
-    if interview.report:
-        # 重试时不丢掉已核对的题目。
-        covered = {(r["turn"], r["topic"]) for r in report["turns"]}
-        report["turns"].extend(
-            r
-            for r in interview.report["turns"]
-            if (r["turn"], r["topic"]) not in covered
-        )
+    for row in report["turns"]:
+        row["source"] = "本地简版" if report.get("brief") else "联网复盘"
+    previous = (interview.report or {}).get("turns", [])
+    report["turns"] = combine(
+        report["turns"], previous, interview.history, interview.corrections
+    )
+    # 同一题的指标混淆和 F1 可分别练习，逐题复盘仍只显示一个题号。
+    grouped = {row["turn"]: row for row in report["turns"]}
+    for metric in metric_rows(interview.history):
+        metric["source"] = "本地规则"
+        n = metric["turn"]
+        old = grouped.get(n)
+        if not old or old["source"] == "本地简版" and not old["weakness"]:
+            grouped[n] = metric
+        elif old["topic"] != metric["topic"]:
+            old.setdefault("related", []).append(metric)
+    report["turns"] = list(grouped.values())
     finalize_report(interview, state, report)
 
 
 def finalize_report(interview, state, report, changed=None):
     outdated = {
         r["card_index"]
-        for r in report["turns"]
-        if r["turn"] == changed and "card_index" in r
+        for r in findings(interview.report or report)
+        if "card_index" in r and (changed is None or r["turn"] == changed)
     }
     apply_reasons(interview, report)
+    report["turns"].sort(key=lambda r: r["turn"])
     cards = state.setdefault("review_cards", [])
-    for row in report["turns"]:
+    for row in findings(report):
         if not (
             row["exercise"]
             or row["topic"]
@@ -369,7 +397,7 @@ def finalize_report(interview, state, report, changed=None):
         if index == len(cards):
             cards.append(card)
         row["card_index"] = index
-    referenced = {r.get("card_index") for r in report["turns"]}
+    referenced = {r.get("card_index") for r in findings(report)}
     for index in outdated - referenced:
         cards[index]["superseded"] = True
     diagnose(interview, report)

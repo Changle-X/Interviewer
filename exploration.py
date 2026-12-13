@@ -1,9 +1,13 @@
 """入门地图、逐题路由和学习任务。地图中的候选主题不代表已有经历。"""
 
 from dataclasses import dataclass
+from hashlib import sha256
 import re
 from training import UNKNOWN, blocked
+from planning import sql_context
+from diagnostics import CACHE, INDEX, GUIDES, disclosed, observations, findings
 
+GAP_AREAS = {INDEX: "数据库查询", CACHE: "缓存排查"}
 GENERAL = "通用面试探索"
 NO_RESUME = "未提供经历，请从课程或日常任务切入，不假定参加过项目。"
 TYPES = ("知识空白", "知识遗忘", "概念误解", "理解不深入", "表达困难", "问题理解偏差")
@@ -114,6 +118,22 @@ AREAS = [
         "如果还要统计每个名字出现的次数，如何调整方案？",
     ),
     Area(
+        "数据库查询",
+        "SQL 条件组合、SQL 参数绑定、数据库索引选择、事务",
+        r"SQL|数据库|查询接口|索引|事务",
+        "如果查询要同时按地点和日期筛选，你会怎样组合条件？",
+        "WHERE 限定筛选条件，AND 要求同时成立。用参数绑定传值。判断索引是否值得维护，还要比较执行计划和实际耗时。",
+        "按地点和日期查询时，怎样验证索引能否改善查询速度？",
+    ),
+    Area(
+        "缓存排查",
+        "缓存干扰排查、缓存键、命中验证",
+        r"缓存|redis",
+        "两次相同查询的结果可能来自哪里，你会怎样确认？",
+        GUIDES[CACHE][2],
+        GUIDES[CACHE][3],
+    ),
+    Area(
         "数据分析",
         "统计口径、SQL、去重",
         r"数据分析|SQL|转化率|统计",
@@ -195,13 +215,27 @@ def make_map(role, background="", project="", jd="", scene="", worry=""):
         ("个人担心", worry),
     ]
     result = {}
+    context = sql_context(role, jd)
     for a in AREAS:
         for source, text in sources:
+            if (
+                a.name == "数据库查询"
+                and context != "backend"
+                and not re.search("索引|事务|查询接口|数据库", text)
+            ):
+                continue
             if a.name == "项目理解" and source != "个人经历":
                 continue
             if a.name == "项目理解" and re.search("没有项目|无项目|没做过", text):
                 continue
             hit = re.search(a.pattern, text, re.I)
+            if (
+                hit
+                and a.name == "数据分析"
+                and context in ("backend", "engineering", "algorithm")
+                and hit[0].lower() == "sql"
+            ):
+                continue
             if hit:
                 result[a.name] = f"{source}提到「{hit[0]}」"
                 break
@@ -209,7 +243,36 @@ def make_map(role, background="", project="", jd="", scene="", worry=""):
         result["学习经历"] = "常见可能性"
     result.setdefault("表达能力", "常见可能性")
     result.setdefault("应变能力", "常见可能性")
-    return result
+    if project.strip() and re.search("个人贡献|自己.{0,8}(?:写|负责|贡献)|分工", worry):
+        result.setdefault("项目理解", "个人担心 · 分工与贡献")
+    order = preferred_areas(worry)
+    return dict(
+        sorted(
+            result.items(),
+            key=lambda item: order.index(item[0]) if item[0] in order else len(order),
+        )
+    )
+
+
+def preferred_areas(worry):
+    preferences = {
+        "项目理解": "个人贡献|自己.{0,8}(?:写|负责|贡献)|分工",
+        "数据库查询": "索引|数据库|SQL",
+        "缓存排查": "缓存",
+        "表达能力": "自我介绍|表达",
+        "工程排错": "排错|排障",
+    }
+    ranked = []
+    for area, pattern in preferences.items():
+        hit = re.search(pattern, worry, re.I)
+        if hit:
+            first = re.search(
+                r"(?:优先|先练|先学|先看|先问)[^，。；]{0,18}(?:" + pattern + ")",
+                worry,
+                re.I,
+            )
+            ranked.append((not first, hit.start(), area))
+    return [area for _, _, area in sorted(ranked)]
 
 
 def stages(scene, areas):
@@ -267,6 +330,17 @@ def next_probe(c):
     if not pool:
         return None
     last = trail[-1] if trail else None
+    gaps = disclosed(c.history[-1:])
+    prior_gaps = {p.get("gap") for p in trail}
+    gap = next(
+        (
+            row["topic"]
+            for row in gaps
+            if row["topic"] not in prior_gaps and GAP_AREAS.get(row["topic"]) in pool
+        ),
+        None,
+    )
+    follow = GAP_AREAS.get(gap)
     fresh = [a for a in pool if not counts[a]]
     consecutive = bool(
         len(trail) >= 2
@@ -275,7 +349,9 @@ def next_probe(c):
             for p in trail[-2:]
         )
     )
-    if fresh and (
+    if follow:
+        area = follow
+    elif fresh and (
         not trail
         or len(trail) < 2
         and not last["stuck"]
@@ -333,12 +409,19 @@ def next_probe(c):
             order = [0, 2, 3, 1]
         depth = next(d for d in order if d not in asked)
     q = base[depth]
+    if gap:
+        q = (
+            "如果查询的数据量变大，你会先观察什么来判断查询是否变慢？"
+            if gap == INDEX
+            else "怎样确认同一次查询的结果来自缓存还是数据库？"
+        )
     if q in {t["question"] for t in c.history}:
         q = f"关于{area}，" + q
     return dict(
         area=area,
         depth=depth,
-        point=NLL_POINTS[depth] if area == "概率统计" else area,
+        point=gap or (NLL_POINTS[depth] if area == "概率统计" else area),
+        gap=gap,
         example=q,
     )
 
@@ -380,6 +463,10 @@ def on_topic(probe, question):
 
 
 def record(c, answer):
+    if c.areas:
+        for row in disclosed(c.history[-1:]):
+            if row["topic"] in GAP_AREAS:
+                c.areas.setdefault(GAP_AREAS[row["topic"]], "来自本场回答")
     probe = c.active_probe
     if not probe:
         return
@@ -402,7 +489,7 @@ def record(c, answer):
             depth == 0
             and "比较" in answer
             and ("越小越好" in answer or "越低越好" in answer)
-            and not re.search("不|没|？|越大|越高", answer)
+            and not re.search("不(?!同)|没|？|越大|越高", answer)
         ):
             shown = True
         elif (
@@ -425,7 +512,43 @@ def status(p):
     return p["reason"] + (" · 本人确认" if p.get("confirmed") else " · 待确认")
 
 
+def map_evidence(c):
+    evidence = list(observations(c.history))
+    rows = findings(c.report) if c.report else disclosed(c.history, c.corrections)
+    for row in rows:
+        if row.get("disclosed"):
+            evidence.append(
+                (row["turn"], row["topic"] or row["weakness"], "自述有困难")
+            )
+        elif row["weakness"] and row["weakness"] != UNKNOWN and not row.get("cause"):
+            evidence.append(
+                (row["turn"], row["topic"] or row["weakness"], "复盘建议练习")
+            )
+    return sorted(evidence)
+
+
 def tasks(c):
+    ranked = []
+    if c.report:
+        rows = [item["row"] for item in c.report["priorities"]]
+    else:
+        rows = disclosed(c.history, c.corrections)
+    for row in rows:
+        if row.get("cause"):
+            continue
+        ranked.append(
+            dict(
+                title=row["topic"] or row["weakness"],
+                turn=row["turn"],
+                reason="用户自述" if row.get("disclosed") else "复盘建议",
+                action="专项练习",
+                minutes=15,
+                step=row["analysis"] or row["weakness"],
+                evidence=row["quote"] if row.get("disclosed") else "",
+                lesson=row["knowledge"] or row["template"] or row["analysis"],
+                test=row["exercise"] or c.history[row["turn"] - 1]["question"],
+            )
+        )
     result = []
     if c.history and (blocked(c.history[0]["answer"]) or 1 in c.corrections):
         reason = CAUSES.get(c.reasons.get(1), UNKNOWN)
@@ -443,7 +566,11 @@ def tasks(c):
             )
         )
     for p in c.probes:
-        if p["shown"]:
+        if (
+            any(t["turn"] == p["turn"] for t in ranked)
+            or p["shown"]
+            or (p["reason"] == UNKNOWN and not p["stuck"] and not p.get("confirmed"))
+        ):
             continue
         a = CATALOG[p["area"]]
         title = p["point"]
@@ -477,9 +604,32 @@ def tasks(c):
         )
     )
     unique = {}
-    for task in result:
+    if c.report:
+        for item in c.report["priorities"]:
+            r = item["row"]
+            if r.get("cause") and not any(t["turn"] == r["turn"] for t in result):
+                cause = CAUSES.get(r["cause"], UNKNOWN)
+                action, minutes, step = STUDY[cause]
+                result.append(
+                    dict(
+                        title=f"第 {r['turn']} 题",
+                        turn=r["turn"],
+                        reason=cause,
+                        action=action,
+                        minutes=minutes,
+                        step=step,
+                        lesson=r["template"],
+                        test=r["exercise"],
+                    )
+                )
+    for task in ranked + result:
         unique.setdefault((task["title"], task["reason"]), task)
     result = list(unique.values())
+    if c.report:
+        order = [item["row"]["turn"] for item in c.report["priorities"]]
+        result.sort(
+            key=lambda t: order.index(t["turn"]) if t["turn"] in order else len(order)
+        )
     if not result:
         area = CATALOG[next(iter(c.areas))]
         result.append(
@@ -494,4 +644,7 @@ def tasks(c):
                 reason=UNKNOWN,
             )
         )
+    for task in result:
+        identity = "\n".join((task["title"], task["reason"], task["test"]))
+        task["id"] = (task["turn"], sha256(identity.encode()).hexdigest()[:16])
     return result

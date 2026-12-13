@@ -3,6 +3,19 @@
 import re
 
 
+def sql_context(role, jd):
+    for text in (role, jd):
+        if re.search("后端|服务端|后台开发|数据库开发", text):
+            return "backend"
+        if re.search("数据分析|商业分析|数据运营", text):
+            return "analysis"
+        if re.search("数据工程|数仓|数据开发", text):
+            return "engineering"
+        if re.search("算法|机器学习", text):
+            return "algorithm"
+    return ""
+
+
 def extract(resume):
     def match(pattern):
         found = re.search(pattern, resume)
@@ -60,13 +73,18 @@ def recommend(profile, jd, topics, experience_count=None):
         focus += "。岗位要求摘录 " + jd[:140]
     scope = f"{role}相关的{field}。结合{experience}讲一个决策，练习解释依据与应对追问。"
     if background:
-        scope += f"从{background}相关的课程中选一个能说明原理的例子。"
+        scope += "从专业课中选一个小例子，练习用自己的话解释原理。"
     tasks = [
         "准备一分钟开场" if first else "回看上次卡住的题",
         f"练习{field}",
         f"用{experience}材料模拟追问",
         "脱稿重答并检查证据",
     ]
+    if topics and topics[0] not in ("一分钟自我介绍", "拆解岗位要求"):
+        tasks[:2] = [
+            "练习" + topics[0],
+            "准备一分钟开场" if first else "回看上次卡住的题",
+        ]
     schedule = (
         ("今天先" + tasks[0] + "，再" + tasks[1] + "，最后完成一次短模拟。")
         if days == 1

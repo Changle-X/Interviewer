@@ -2,6 +2,7 @@
 
 import re
 from dataclasses import dataclass
+from diagnostics import findings, observations
 
 DIMENSIONS = ("专业知识", "项目理解", "逻辑思维", "表达能力", "自我认知", "应变能力")
 LEVELS = ("基础", "标准", "进阶")
@@ -204,6 +205,7 @@ def apply_reasons(current, report):
             dict(
                 turn=n,
                 quote=turn["answer"],
+                source="用户自述" if cause != UNKNOWN else "待确认",
                 analysis="本题困难由你确认。"
                 if cause != UNKNOWN
                 else "尚未确认卡住的原因，不推断知识缺口。",
@@ -233,13 +235,13 @@ def diagnose(current, report):
     good = strengths(current.history)
     evidence = {d: [] for d in DIMENSIONS}
     issues = {}
-    for row in report["turns"]:
+    for row in findings(report):
         dim = dimension(row)
         if dim and row["weakness"] and row["weakness"] != UNKNOWN:
             evidence[dim].append(row)
             if dim == "专业知识":
                 good.pop(dim, None)
-        if not row["weakness"] or "card_index" not in row:
+        if not row["weakness"] or row["weakness"] == UNKNOWN or "card_index" not in row:
             continue
         label = row["topic"] or row["weakness"]
         item = issues.setdefault(label, dict(row=row, turns=set()))
@@ -280,12 +282,21 @@ def diagnose(current, report):
             ]
         )
         return (
-            4 * match
+            20 * bool(row.get("disclosed"))
+            + 4 * match
             + 3 * severe
             + min(3, count)
             + (2 if urgent and quick else int(not urgent and severe))
         )
 
+    for n, point, note in observations(current.history):
+        if point in ("SQL 条件组合", "控制变量") and n not in getattr(
+            current, "corrections", {}
+        ):
+            dim = "专业知识" if point == "SQL 条件组合" else "逻辑思维"
+            good[dim] = dict(
+                turn=n, quote=current.history[n - 1]["answer"], analysis=note
+            )
     report["strengths"] = good
     report["evidence"] = evidence
     report["priorities"] = sorted(issues.values(), key=priority, reverse=True)[:3]

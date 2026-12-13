@@ -280,6 +280,77 @@ class InterviewTests(unittest.TestCase):
         self.assertEqual(current.history[1]["question"], QUESTIONS[0])
         self.assertFalse(any(p["area"] == "概率统计" for p in current.probes))
 
+    def test_backend_guide_and_partial_report_recovery(self):
+        from tests.test_backend_report import (
+            ROLE,
+            PROJECT,
+            WORRY,
+            HISTORY,
+            feedback,
+            INDEX,
+            CACHE,
+        )
+
+        self.click("新手引导")
+        self.app.text_area[0].input("大三，计算机专业。")
+        self.click("下一步")
+        self.app.radio[0].set_value("实习")
+        self.click("下一步")
+        self.app.text_area[0].input(ROLE)
+        self.click("下一步")
+        self.app.radio[0].set_value("还没面试过")
+        self.click("下一步")
+        self.app.text_area[0].input(PROJECT)
+        self.click("下一步")
+        self.click("我还不清楚")
+        self.app.text_area[0].input(WORRY)
+        self.click("生成准备指南")
+        self.assertEqual(self.state["prep_cards"][0][0][0], "个人贡献与证据")
+        self.app.radio(key="plan_input").set_value("文字面试")
+        self.click("按照推荐方案开始训练")
+        self.post.side_effect = [
+            reply({"question": q})
+            for q in (
+                "你在查询项目中负责哪部分？",
+                "查询接口是怎样组合地点和日期的？",
+                "查询变慢时如何判断索引是否必要？",
+                "如何比较复现条件？",
+                "缓存会影响观察吗？",
+            )
+        ] + [
+            reply({"overall": "测试", "turns": [feedback(5, "Q3-S1", "缓存")]}),
+            reply(
+                {
+                    "overall": "按原话复习。",
+                    "turns": [
+                        feedback(5, "Q5-S2", "缓存"),
+                        feedback(3, "Q3-S3", "索引"),
+                        feedback(2, "Q1-S1", "排错"),
+                    ],
+                }
+            ),
+        ]
+        for turn in HISTORY:
+            self.answer(turn["answer"])
+        self.click("结束面试")
+        self.click("生成本场面试复盘")
+        self.click("生成简版复盘（本地免费）")
+        self.click("重试复盘")
+        self.app.run()
+        self.assertFalse(self.app.exception)
+        self.assertEqual(self.post.call_count, 7)
+        self.assertTrue(any(e.label == "重点题目复盘" for e in self.app.expander))
+        self.assertTrue(any("SQL 参数绑定" in t.value for t in self.app.text))
+        self.assertTrue(any("1 · " + INDEX in t.value for t in self.app.text))
+        self.assertIn(CACHE, self.app.code[0].value)
+        self.assertEqual(self.app.code[0].value.count("## 第 5 题\n"), 1)
+        self.click("返回首页")
+        self.click("知识库")
+        for topic in (INDEX, CACHE):
+            self.assertEqual(sum(t.value == topic for t in self.app.text), 1)
+        self.post.assert_called()
+        self.assertEqual(self.post.call_count, 7)
+
     def test_skip_all_and_revise(self):
         self.click("新手引导")
         self.click("暂时都不确定，直接看看面试流程")

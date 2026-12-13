@@ -2,7 +2,7 @@
 
 import streamlit as st
 
-from exploration import CATALOG, CAUSES, TYPES, status, tasks
+from exploration import CATALOG, CAUSES, TYPES, status, tasks, map_evidence
 from training import UNKNOWN
 from interviewer import has_content
 from voice_input import dictation
@@ -19,11 +19,22 @@ def show_map(current):
         return
     rid = st.session_state.round_id
     with st.expander("个人考察地图 · 查看证据与纠正判断", expanded=current.finished):
+        evidence = map_evidence(current)
+        for n, point, note in evidence:
+            st.text(f"第 {n} 题 · {point} · {note}")
+        covered = {point for _, point, _ in evidence}
         for area in current.areas:
             seen = [p for p in current.probes if p["area"] == area]
             st.markdown(f"**{area}**")
             if not seen:
-                st.caption("尚未考察 · " + CATALOG[area].points)
+                remaining = [
+                    p
+                    for p in CATALOG[area].points.split("、")
+                    if p not in covered
+                    and not (p == "SQL" and any(x.startswith("SQL ") for x in covered))
+                ]
+                if remaining:
+                    st.caption("尚未考察 · " + "、".join(remaining))
             else:
                 for p in seen:
                     st.text(f"第 {p['turn']} 题 · {p['point']} · {status(p)}")
@@ -61,13 +72,15 @@ def show_tasks(current):
     state = st.session_state
     for i, t in enumerate(tasks(current), 1):
         n = t["turn"]
-        key = f"learn_{state.round_id}_{n}_{t['reason']}"
+        key = f"learn_{state.round_id}_{n}_{t['id'][1]}"
         with st.container(border=True):
-            st.markdown(f"**{i} · {t['title']} · {t['action']}**")
+            st.text(f"{i} · {t['title']} · {t['action']}")
             if n:
                 st.text(f"第 {n} 题 · " + current.history[n - 1]["question"])
+            if t.get("evidence"):
+                st.text("回答摘录 · " + t["evidence"])
             st.text(t["step"])
-            current.study_minutes[n] = st.number_input(
+            current.study_minutes[t["id"]] = st.number_input(
                 "预计分钟", 1, 120, t["minutes"], key=key + "_time"
             )
             with st.container(horizontal=True):
