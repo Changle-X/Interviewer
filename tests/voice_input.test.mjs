@@ -2,7 +2,7 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import mount from "../voice_input.mjs";
 
-function setup({ deny = false, support = true, synth, autoplay = false, monitor = false } = {}) {
+function setup({ extra = {}, deny = false, support = true, synth, autoplay = false, monitor = false } = {}) {
   const elements = {}, events = [], tracks = [], requests = [];
   const parentElement = {querySelector(selector) {
     return elements[selector] ??= {value: "", setAttribute() {}};
@@ -26,11 +26,35 @@ function setup({ deny = false, support = true, synth, autoplay = false, monitor 
       return {getTracks:()=>[track], getVideoTracks:()=>[track]};
     }
   }});
-  const render = reply => mount({parentElement, data:{turn:"2_1", limit:600,question:"你负责的项目是什么？",autoplay,monitor,reply},
+  const render = reply => mount({parentElement, data:{turn:"2_1", limit:600,question:"你负责的项目是什么？",autoplay,monitor,reply,...extra},
     setTriggerValue:(name, value)=>events.push([name,value])});
   const close = render();
   return {elements, events, tracks, requests, close, render, speech:()=>speech};
 }
+
+test("首页只申请一次音视频权限并释放设备，不录音或提交", async () => {
+  const {events,requests,tracks,speech,render,close} = setup({extra:{probe:true}});
+  render();
+  await Promise.resolve();
+  assert.deepEqual(requests,[{audio:true,video:false},{audio:false,video:true}]);
+  assert.equal(tracks.length,2);
+  assert.ok(tracks.every(t=>t.stopped));
+  assert.equal(speech(),undefined);
+  assert.equal(events.length,0);
+  close();
+});
+
+test("练习语音只在确认后填入草稿，不上传中间结果", async () => {
+  const {elements:e,events,speech,close}=setup({extra:{dictate:true,targets:["初答"],limits:[600]}});
+  assert.ok(e["#camera"].hidden && e["#reading"].hidden);
+  await e["#mic"].onclick();
+  speech().onresult({results:[[{transcript:"我清洗了虚构数据"}]]});
+  await e["#mic"].onclick();
+  assert.equal(events.length,0);
+  e["#send"].onclick();
+  assert.deepEqual(events,[["submit",{turn:"2_1",target:0,text:"我清洗了虚构数据"}]]);
+  close();
+});
 
 test("仅连续两次跑题打断，保留草稿且不自动提交", async t => {
   t.mock.timers.enable({apis:["Date","setInterval","setTimeout"]});

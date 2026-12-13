@@ -156,6 +156,11 @@ class InterviewTests(unittest.TestCase):
         self.assertNotIn(RESUME, exported)
         self.click("返回首页")
         self.click("错题集")
+        turn = self.media.call_args.kwargs["data"]["turn"]
+        self.media.return_value = {"submit": {"turn": turn, "text": "先固定条件"}}
+        self.app.run()
+        self.assertEqual(self.app.text_area[0].value, "先固定条件")
+        self.assertEqual(self.post.call_count, 4)
         self.app.text_area[0].input("……")
         with patch("demo_limits.reserve") as reserve:
             self.click("检查我的回答")
@@ -201,7 +206,12 @@ class InterviewTests(unittest.TestCase):
         self.app.text_area[0].input("NLL 模型")
         self.click("生成准备指南")
         self.click("立即练习")
-        self.app.text_area[-1].input("我参与了一个虚构的项目").run()
+        turn = self.media.call_args.kwargs["data"]["turn"]
+        self.media.return_value = {
+            "submit": {"turn": turn, "text": "我参与了一个虚构的项目"}
+        }
+        self.app.run()
+        self.assertEqual(self.app.text_area[-1].value, "我参与了一个虚构的项目")
         self.assertTrue(self.app.info)
         self.click("加入知识库")
         self.click("返回首页")
@@ -214,8 +224,43 @@ class InterviewTests(unittest.TestCase):
         self.assertEqual(self.app.radio[1].value, "教练模式")
         self.post.assert_not_called()
 
-    def test_opt_in_required_for_monitor(self):
-        self.app.checkbox[0].check()
+    def test_home_probe_once_and_dictate_resume(self):
+        self.app.text_input[0].input(POSITION).run()
+        self.assertEqual(
+            sum(
+                c.kwargs["data"].get("probe", False) for c in self.media.call_args_list
+            ),
+            1,
+        )
+        turn = self.media.call_args.kwargs["data"]["turn"]
+        self.media.return_value = {
+            "submit": {"turn": turn, "target": 1, "text": RESUME}
+        }
+        self.app.run()
+        self.assertFalse(self.app.exception)
+        self.assertEqual(self.app.text_area[0].value, RESUME)
+        self.assertEqual(self.app.text_input[0].value, POSITION)
+        self.balance.assert_not_called()
+        self.post.assert_not_called()
+
+    def test_monitor_opt_out(self):
+        self.app.checkbox[0].uncheck()
+        self.start()
+        self.assertFalse(self.media.call_args.kwargs["data"]["monitor"])
+        self.assertIsNone(self.state["supervisor"])
+
+    def test_dictate_text_interview(self):
+        self.app.radio[0].set_value("文字面试")
+        self.start()
+        turn = self.media.call_args.kwargs["data"]["turn"]
+        self.media.return_value = {"submit": {"turn": turn, "text": ANSWERS[0]}}
+        self.app.run()
+        self.app.run()
+        self.assertEqual(len(self.state["interview"].history), 1)
+        self.assertEqual(self.post.call_count, 1)
+
+    def test_default_monitor_and_coach(self):
+        self.assertTrue(self.app.checkbox[0].value)
         self.app.radio[1].set_value("教练模式")
         self.start()
         data = self.media.call_args.kwargs["data"]
@@ -315,7 +360,9 @@ class InterviewTests(unittest.TestCase):
     def test_text_mode_and_free_recovery(self):
         self.app.radio[0].set_value("文字面试")
         self.start()
-        self.media.assert_not_called()
+        data = self.media.call_args.kwargs["data"]
+        self.assertTrue(data["dictate"])
+        self.assertFalse(data["autoplay"] or data["monitor"])
         self.assertIn("请先简单介绍一下自己。", [t.value for t in self.app.text])
         self.post.side_effect = [
             reply({"question": QUESTIONS[0]}),

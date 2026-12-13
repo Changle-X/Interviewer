@@ -3,6 +3,8 @@
 import re
 import streamlit as st
 from interviewer import has_content
+from coaching import EXAMPLES
+from voice_input import dictation
 
 # 关键词、主题、讲解、练习、核对要点
 TOPICS = [
@@ -110,15 +112,26 @@ def guide():
     st.title("新手面试指南", anchor=False)
     st.caption("按关键词推荐练习，不调用模型。只填目标岗位也可以，信息仅用于本次会话。")
     previous = state.get("prep_profile", ("", "", "", True, 3))
-    with st.form("prep"):
-        role = st.text_input("目标岗位", previous[0], max_chars=80)
-        background = st.text_input("年级与专业（选填）", previous[1], max_chars=80)
+    with st.container(border=True):
+        targets = {
+            "prep_role": ("目标岗位", 80),
+            "prep_background": ("年级与专业", 80),
+            "prep_project": ("项目或岗位要求", 600),
+        }
+        for key, value in zip(targets, previous):
+            state.setdefault(key, value)
+        with st.expander("语音填写准备信息"):
+            dictation("prep", targets)
+        role = st.text_input("目标岗位", key="prep_role", max_chars=80)
+        background = st.text_input(
+            "年级与专业（选填）", key="prep_background", max_chars=80
+        )
         project = st.text_area(
-            "项目关键词或岗位要求（选填）", previous[2], max_chars=600
+            "项目关键词或岗位要求（选填）", key="prep_project", max_chars=600
         )
         first = st.checkbox("这是我的第一次面试", value=previous[3])
         days = st.number_input("还有几天面试（今天面试填 1）", 1, 365, previous[4])
-        submit = st.form_submit_button("生成准备指南", type="primary")
+        submit = st.button("生成准备指南", type="primary")
     if submit:
         if not has_content(role):
             st.error("请填写目标岗位。")
@@ -142,6 +155,12 @@ def guide():
             st.caption(f"{i + 1:02}  ·  {'优先' if i < 2 else '进阶'}  ·  {reason}")
             st.subheader(topic, anchor=False)
             with st.expander("查看讲解"):
+                scene, steps = EXAMPLES[topic]
+                st.markdown("**先看一个例子**")
+                st.write(scene)
+                st.markdown("**试着这样想**")
+                st.write(steps)
+                st.markdown("**面试官想听什么**")
                 st.write(knowledge)
             saved = any(c["topic"] == topic for c in cards)
             with st.container(horizontal=True):
@@ -155,7 +174,7 @@ def guide():
                     cards.append(
                         dict(
                             topic=topic,
-                            knowledge=knowledge,
+                            knowledge="\n\n".join((knowledge, scene, steps)),
                             question=question,
                             exercise="",
                             weakness="",
@@ -165,6 +184,8 @@ def guide():
                     st.rerun()
             if state.get("prep_active") == topic:
                 st.write(question)
+                field = f"warmup_{state.prep_version}_{i}"
+                dictation(field, {field: ("试着回答", 600)})
                 draft = st.text_area(
                     "试着回答", max_chars=600, key=f"warmup_{state.prep_version}_{i}"
                 )

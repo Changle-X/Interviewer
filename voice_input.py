@@ -11,12 +11,14 @@ _media = st.components.v2.component(
     js=Path(__file__).with_name("voice_input.mjs").read_text(encoding="utf-8"),
     html="""
     <div id="question"></div>
+    <div id="reading">
     <div class="controls">
       <button id="play" type="button">朗读问题</button>
       <button id="skip" type="button">直接看全文</button>
       <small id="playStatus" role="status"></small>
     </div>
-    <hr>
+    <hr></div>
+    <select id="target" aria-label="语音填写位置" hidden></select>
     <div class="controls">
       <button id="mic" type="button">开始语音输入</button>
       <button id="camera" type="button">开启摄像头</button>
@@ -39,6 +41,7 @@ _media = st.components.v2.component(
     #play, #skip {font-size:.84rem; padding:.32rem .65rem;}
     hr {border:0; border-top:1px solid #d7e2de; margin:1rem 0;}
     .controls {display:flex; align-items:center; flex-wrap:wrap; gap:0.6rem;}
+    select {font:inherit; padding:.3rem; margin-bottom:.4rem;}
     button {font:inherit; font-size:.94rem; cursor:pointer; color:#106a59;
             background:white; border:1px solid #a3c9bd; border-radius:.65rem; padding:.55rem 1rem;}
     button:hover {background:#e4f2ec;}
@@ -53,6 +56,59 @@ _media = st.components.v2.component(
               border-radius:.7rem; border:1px solid #a3c9bd; margin-bottom:.4rem;}
     """,
 )
+
+
+def request_devices():
+    """仅首页首次挂载时请求权限，授权后立即释放设备。"""
+    if not st.session_state.get("devices_requested"):
+        st.session_state.devices_requested = True
+        _media(key="device_probe", data={"probe": True})
+
+
+def dictation(scope, targets=None):
+    """默认追加到指定草稿。仅文字面试的显式发送返回答复。"""
+    state = st.session_state
+    revision = state.get("dictation_revision_" + scope, 0)
+    turn = f"dictate_{scope}_{revision}"
+    fields = list(targets or {})
+    slot = st.empty()
+
+    def render(turn):
+        with slot.container():
+            return _media(
+                key=turn,
+                data={
+                    "turn": turn,
+                    "dictate": True,
+                    "targets": [targets[k][0] for k in fields],
+                    "limits": [targets[k][1] for k in fields],
+                    "limit": MAX_ANSWER,
+                    "monitor": False,
+                    "autoplay": False,
+                },
+                on_submit_change=lambda: None,
+            ).get("submit")
+
+    event = render(turn)
+    if not isinstance(event, dict) or event.get("turn") != turn:
+        return None
+    text = event.get("text")
+    if not isinstance(text, str) or not text.strip():
+        return None
+    state["dictation_revision_" + scope] = revision + 1
+    if not fields:
+        return text
+    index = event.get("target", 0)
+    if type(index) is not int or not 0 <= index < len(fields):
+        return None
+    field = fields[index]
+    combined = (state.get(field, "") or "") + text
+    if len(combined) > targets[field][1]:
+        st.warning("合并后超过字数上限，已保留原文。请精简后再试。")
+    else:
+        state[field] = combined
+    # 只替换当前听写组件，避免提前重跑使后面的输入框丢失状态。
+    render(f"dictate_{scope}_{revision + 1}")
 
 
 def voice_input(round_id: int, index: int, question: str, current) -> str | None:

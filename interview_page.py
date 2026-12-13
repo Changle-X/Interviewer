@@ -16,7 +16,8 @@ from interview_session import (
     transcript,
 )
 from interviewer import MAX_ANSWER, has_content
-from voice_input import voice_input
+from voice_input import voice_input, request_devices, dictation
+from coaching import hint
 from resume_input import MAX_RESUME, MAX_UPLOAD_BYTES, parse_resume
 
 
@@ -176,18 +177,24 @@ def setup_form():
     state = st.session_state
     number = state.round_id
     st.title("准备一场模拟面试", anchor=False)
-    st.caption("第一次面试？从上方「新手引导」开始，生成准备清单，随时加入知识库。")
-    st.write(
-        "先简单介绍自己，面试官会根据你的岗位、简历和回答继续追问。30 分钟内不限题数，你也可以提前结束。"
-    )
-    with st.expander("练完能得到什么？查看虚构示例"):
-        st.write("初答：我们优化了检索效果。")
-        st.write("追问：其中哪一步是你亲手完成的？")
-        st.write("重答：我清理了重复书名，但没有单独验证清洗对检索效果的影响。")
+    st.caption("30 分钟 · 请先脱敏 · 刷新会清空进度")
+    request_devices()
+    with st.expander("使用说明、隐私与费用"):
         st.write(
-            "复盘会区分个人行动与团队结果。你可以在错题集练习如何设计对照，再检查新回答是否补上依据。"
+            "初次练习可从「新手引导」开始。开场先自我介绍，之后按岗位、简历和回答追问。可提前结束并下载对话和复盘。"
         )
-    st.caption("刷新或关闭页面会丢失进度和复习卡片。面试后请先下载复盘再离开。")
+        st.write(
+            "举例来说，提到团队优化了检索，面试官会追问你具体改了什么。复盘会帮你区分个人操作、团队结果和仍缺少的依据。"
+        )
+        st.write(
+            "首页申请摄像头和麦克风权限，随即释放设备。拒绝授权仍能打字。摄像头只做本地预览，语音识别可能使用浏览器在线服务。文字模式不自动朗读。"
+        )
+        st.write(
+            "追问会向 DeepSeek 发送岗位、简历正文和相关问答。格式异常最多自动重试一次。每次模型调用均可能计费。"
+        )
+        st.write(
+            f"双模型使用独立的主面与监督请求。仅在语音面试录入时，每隔至少 10 秒且新增至少 40 字，向 DeepSeek 发送当前问题和最近最多 240 字未提交转写。每场最多 {LIMIT} 次。关闭后不分析草稿。"
+        )
     notice = demo_limits.check_capacity(1)
     if not notice and not api.configured_key():
         notice = "尚未配置 DeepSeek，简历面试暂不可用。"
@@ -198,8 +205,8 @@ def setup_form():
         st.button("重新检查可用状态")
         if not state.attempt:
             return
-    with st.form(f"setup_{number}", enter_to_submit=False):
-        st.radio(
+    with st.container(border=True, key="setup"):
+        mode = st.radio(
             "面试方式", ["语音面试", "文字面试"], horizontal=True, key=f"mode_{number}"
         )
         st.radio(
@@ -209,10 +216,25 @@ def setup_form():
             key=f"style_{number}",
             help="真实模式直接提醒回到问题。教练模式提供答题思路和温和提示。",
         )
-        st.checkbox("允许语音回答中途分析并打断（仅语音面试）", key=f"monitor_{number}")
-        st.caption(
-            f"开启后，每 10 秒且新增至少 40 字时，将问题和最近最多 240 字未提交转写发送给 DeepSeek。每场最多 {LIMIT} 次，按次占用共享额度。沉默和时长提醒在浏览器处理。关闭后不分析草稿。"
+        st.checkbox(
+            "双模型 · 主面 + 监督" if mode == "语音面试" else "文字面试仅启用主面",
+            value=True,
+            key=f"monitor_{number}",
+            disabled=mode == "文字面试",
+            help="仅语音面试生效。文字面试与其他练习不会启动监督。",
         )
+        if mode == "语音面试" and state.get(f"monitor_{number}"):
+            st.caption(
+                "监督会将未提交的语音转写片段发送给 DeepSeek，可能打断并产生费用。"
+            )
+        with st.expander("语音填写岗位或简历"):
+            dictation(
+                f"setup_{number}",
+                {
+                    f"position_{number}": ("意向岗位", MAX_POSITION),
+                    f"resume_{number}": ("简历内容", MAX_RESUME),
+                },
+            )
         st.text_input(
             "意向岗位",
             placeholder="例如，机器学习算法实习生",
@@ -229,14 +251,10 @@ def setup_form():
         st.file_uploader(
             "或上传 Word 简历（.docx，最多 2 MiB）", type=["docx"], key=f"word_{number}"
         )
-        st.caption(
-            "请先去掉姓名、联系方式等隐私信息。语音模式会自动朗读问题，文字模式静音，浏览器可能使用在线语音服务。后续追问会将岗位、简历正文和相关问答发送给 DeepSeek，按实际调用计费。追问格式错误时最多自动重试一次，额外消耗一次请求。"
-        )
         if state.interview_error:
             st.error(state.interview_error)
         with st.container(horizontal=True, vertical_alignment="center"):
-            st.caption("30 分钟 · 语音或文字回答")
-            st.form_submit_button(
+            st.button(
                 "开始面试",
                 type="primary",
                 key=f"start_{number}_{state.attempt}",
@@ -330,11 +348,7 @@ def conversation():
         if current.question:
             if current.coach:
                 with st.expander("教练提示 · 卡住时再看"):
-                    st.write(
-                        "先说目标岗位，再选一段相关经历，说明你的具体行动。"
-                        if not count
-                        else "先用一句话直接回答，再讲一个具体例子和依据。不确定时说清已知条件与下一步验证方法。"
-                    )
+                    st.text(hint(current.question, current.position, opening=not count))
             if current.fallback:
                 st.caption(
                     "本题使用本地备用追问，已保留面试进度。下一次提交将再次尝试联网。"
@@ -342,15 +356,11 @@ def conversation():
             with st.chat_message("assistant"):
                 if current.text_mode:
                     st.text(current.question)
-                    spoken = None
+                    spoken = dictation(f"chat_{state.round_id}_{count}")
                 else:
                     spoken = voice_input(
                         state.round_id, count, current.question, current
                     )
-            if not current.text_mode:
-                st.caption(
-                    "点击麦克风开始，停止后可编辑并发送。摄像头仅本人可见，浏览器可能使用在线语音服务。"
-                )
             if spoken is not None:
                 answer(state.round_id, count, spoken)
                 st.rerun()
@@ -412,7 +422,8 @@ def request_assessment(i, attempt):
 def exercise_form(i, card):
     # 卡片只保留当前会话内最近一次检查的结果。控件变化不会请求模型。
     attempt = card.get("attempt", 0)
-    with st.form(f"exercise_form_{i}", enter_to_submit=False):
+    with st.container():
+        dictation(f"retry_{i}", {f"exercise_{i}": ("练习草稿", MAX_ANSWER)})
         draft = st.text_area(
             "练习草稿",
             key=f"exercise_{i}",
@@ -422,7 +433,7 @@ def exercise_form(i, card):
         st.caption(
             "点击检查后会将原题、薄弱点、变式题和新回答发送给 DeepSeek，消耗一次请求。"
         )
-        st.form_submit_button(
+        st.button(
             "检查我的回答",
             key=f"assess_{i}_{attempt}",
             on_click=request_assessment,

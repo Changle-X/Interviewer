@@ -11,6 +11,7 @@ class CloudEntryTests(unittest.TestCase):
     def test_public_mode_and_cutoff(self):
         entry = Path(__file__).resolve().parents[1] / "streamlit_app.py"
         with (
+            patch("voice_input._media", return_value={}),
             patch.object(demo_limits, "PUBLIC", False),
             patch.object(demo_limits, "DEADLINE", float("inf")),
             patch("deepseek_api.configured_key", return_value="dummy"),

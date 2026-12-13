@@ -7,6 +7,7 @@ import demo_limits
 import interviewer
 import interview_page
 import preparation
+from voice_input import dictation
 
 
 STEPS = {"initial": "初答", "rewrite": "追问与重答", "complete": "对照复盘"}
@@ -201,25 +202,28 @@ def header(stage, available):
         items.append(f'<li class="{status}"><b>{number}</b>{name}</li>')
     st.html('<ol class="steps">' + "".join(items) + "</ol>")
     st.title(interviewer.QUESTION, anchor=False)
-    st.caption("练习仅保留在当前会话，刷新或离开本轮会丢失进度。")
+    with st.expander("练习说明与隐私"):
+        st.write(
+            "先用自己的话回答，再结合一次追问完整重答。复盘时重点看个人行动、验证依据和结论边界。"
+        )
+        st.write(
+            "只使用虚构或脱敏经历。语音识别可能使用浏览器在线服务。刷新或离开本轮会丢失进度。"
+        )
+        st.write(
+            "默认离线。勾选联网后，初答和重答会分别提交给 DeepSeek，可能产生费用。"
+        )
 
 
 def answer_form(stage, available):
     initial = stage == "initial"
     label = "初答" if initial else "重答"
     round_id = st.session_state.round_id
-    with st.form(f"form_{round_id}_{stage}", enter_to_submit=False):
+    with st.container(border=True, key="answer"):
         st.subheader(f"你的{label}", anchor=False)
-        if initial:
-            st.write("像面试时一样，用自己的话讲一遍。提交后，面试官会追问一次。")
-            if demo_limits.PUBLIC:
-                st.caption(
-                    "公开演示 · 请使用虚构或脱敏的项目经历，不要填写姓名和联系方式。"
-                )
-        else:
-            st.write(
-                "结合追问，重新完整回答原题。把项目背景、你的操作和判断依据串起来。"
-            )
+        if not initial:
+            st.write("结合追问，重新完整回答原题。")
+        field = f"draft_{round_id}_{stage}"
+        dictation(field, {field: (label, interviewer.MAX_ANSWER)})
         st.text_area(
             f"你的{label}",
             key=f"draft_{round_id}_{stage}",
@@ -240,30 +244,15 @@ def answer_form(stage, available):
                     key=f"draft_{round_id}_online",
                     help="不勾选时，仅在本地处理。",
                 )
-                billing = (
-                    "共享额度有限，超限可继续自评。"
-                    if demo_limits.PUBLIC
-                    else "可能产生费用。"
-                )
-                st.caption(
-                    f"勾选后，两次提交会分别发送初答和两版回答给 DeepSeek。"
-                    f"{billing}请先脱敏。本会话剩余 {remaining} 次请求。"
-                )
+                st.caption(f"联网会发送两版回答，可能计费 · 剩余 {remaining} 次")
             else:
                 st.caption("本会话剩余请求不足一轮，仍可离线练习。")
         with st.container(horizontal=True, vertical_alignment="center"):
             if st.session_state.online:
                 st.caption("提交后将把两版回答和追问发送给 DeepSeek。")
-            elif initial and available:
-                st.caption("默认离线，最多 600 字")
-            else:
-                st.caption(
-                    "规则练习 · 回答仅在服务器当前会话中处理"
-                    if demo_limits.PUBLIC
-                    else "离线练习 · 回答仅保留在当前会话中"
-                )
-            st.form_submit_button(
+            st.button(
                 f"提交{label}",
+                key=f"submit_{round_id}_{stage}",
                 type="primary",
                 on_click=submit,
                 args=(round_id, stage),
@@ -372,8 +361,8 @@ def main():
         .stMain h1 { font-size: clamp(1.35rem, 4vw, 1.85rem); line-height: 1.55;
                      letter-spacing: .01em; text-wrap: balance; padding: 1rem 0; }
         .stMain h3 { font-size: 1.15rem; padding: 0; }
-        [data-testid="stForm"], .st-key-originals [data-testid="stColumn"] { background: white; }
-        [data-testid="stForm"] { padding: 1.4rem; }
+        .st-key-answer, .st-key-setup, .st-key-originals [data-testid="stColumn"] { background: white; }
+
         .st-key-followup { background: #eaf4f0; }
         .st-key-conversation [data-testid="stChatMessage"] { padding: 1rem; border-radius: 14px;
                                                          background: white; }
@@ -388,7 +377,7 @@ def main():
             .steps li { font-size: .76rem; gap: 4px; }
             .steps li:not(:last-child)::after { margin: 0 5px; }
             .brand { gap: 6px; font-size: 17px; }
-            [data-testid="stForm"] { padding: 1rem; }
+
         }
         </style>""")
     if "stage" not in st.session_state:

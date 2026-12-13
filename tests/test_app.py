@@ -23,6 +23,9 @@ class PageCase(unittest.TestCase):
         key = patch("deepseek_api.configured_key", return_value=self.key)
         key.start()
         self.addCleanup(key.stop)
+        component = patch("voice_input._media", return_value={})
+        self.media = component.start()
+        self.addCleanup(component.stop)
         self.app = AppTest.from_file(APP).run()
         self.assertFalse(self.app.exception)
         self.click("单题练习")
@@ -57,6 +60,18 @@ class PageCase(unittest.TestCase):
 
 
 class PracticePageTests(PageCase):
+    def test_dictate_both_answers(self):
+        for label, answer in (("初答", FIRST), ("重答", REVISED)):
+            turn = self.media.call_args.kwargs["data"]["turn"]
+            self.media.return_value = {"submit": {"turn": turn, "text": answer}}
+            self.app.run()
+            self.assertFalse(self.app.exception)
+            self.assertEqual(self.app.text_area[0].value, answer)
+            self.app.run()
+            self.assertEqual(self.app.text_area[0].value, answer)
+            self.click("提交" + label)
+        self.assertEqual(self.state["stage"], "complete")
+
     @patch.object(interviewer, "compare_answers", wraps=interviewer.compare_answers)
     @patch.object(
         interviewer, "generate_follow_up", wraps=interviewer.generate_follow_up

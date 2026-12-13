@@ -17,6 +17,7 @@ from tests.test_interview_page import REPORT
 class AvailabilityTests(unittest.TestCase):
     def test_missing_config_before_form(self):
         with (
+            patch("voice_input._media", return_value={}),
             patch.object(api, "configured_key", return_value=""),
             patch("requests.get") as get,
         ):

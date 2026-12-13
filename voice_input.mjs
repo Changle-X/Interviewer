@@ -6,6 +6,21 @@ export default function mount({ parentElement, data, setTriggerValue }) {
   const send = find("#send"), discard = find("#discard");
   const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   const devices = navigator.mediaDevices;
+  if (data.probe) {
+    for (const selector of ["#reading", "#mic", "#camera"]) find(selector).hidden = true;
+    // 独立请求，任一设备缺失不影响另一项。即使页面已离开也释放迟到的音视频流。
+    if (!parentElement.probed && devices?.getUserMedia) {
+      parentElement.probed = true;
+      const probe = async options => {
+        try {
+          const stream = await devices.getUserMedia(options);
+          stream.getTracks().forEach(track => track.stop());
+        } catch { /* 拒绝授权不影响文字输入，使用设备时仍可重试。 */ }
+      };
+      void Promise.all([probe({audio:true,video:false}), probe({audio:false,video:true})]);
+    }
+    return () => {};
+  }
   let recognition = null, generation = 0, sent = false, timer;
   // Streamlit 在同一题重绘时复用现有麦克风、未提交草稿和计时器。
   const previous = parentElement.interviewController;
@@ -15,6 +30,17 @@ export default function mount({ parentElement, data, setTriggerValue }) {
   }
   previous?.destroy();
   const hint = find("#hint");
+  const target = find("#target");
+  if (data.dictate) {
+    find("#reading").hidden = camera.hidden = true;
+    mic.textContent = "语音输入";
+    send.textContent = data.targets.length ? "填入草稿" : "发送回答";
+    if (data.targets.length > 1) {
+      target.hidden = false;
+      target.replaceChildren(...data.targets.map(label => new Option(label)));
+      target.onchange = update;
+    }
+  }
   let interval, began, lastWord, checked, pending, consumed = 0, spoken = "";
   let seq = 0, breaks = 0, cooldown = 0, disabled = false, strikes = 0;
   let durationWarned = false, disposal;
@@ -182,12 +208,13 @@ export default function mount({ parentElement, data, setTriggerValue }) {
   function update() {
     play.disabled = !canSpeak || sent || !!recognition || mic.disabled && !!Recognition && !!devices?.getUserMedia;
     const length = Array.from(draft.value).length;
-    count.textContent = length + " / " + data.limit + (length > data.limit ? "，请精简" : "");
+    const limit = data.limits?.[target.selectedIndex > 0 ? target.selectedIndex : 0] ?? data.limit;
+    count.textContent = length + " / " + limit + (length > limit ? "，请精简" : "");
     const compact = draft.value.replace(/[\u115f\u1160\u3164\uffa0]/gu, "").replace(/[^\p{L}\p{N}]/gu, "");
     const invalid = !compact || /^(.{1,8})\1{5,}$/u.test(compact);
     if (invalid && length) count.textContent += "，请填写有效回答";
     draft.readOnly = !!recognition;
-    send.disabled = sent || !!recognition || invalid || length > data.limit;
+    send.disabled = sent || !!recognition || invalid || length > limit;
     discard.disabled = !!recognition || sent;
   }
 
@@ -331,7 +358,9 @@ export default function mount({ parentElement, data, setTriggerValue }) {
     sent = true;
     release();
     mic.disabled = camera.disabled = true;
-    setTriggerValue("submit", { turn: data.turn, text: draft.value });
+    const event = {turn:data.turn, text:draft.value};
+    if (data.dictate) event.target = target.selectedIndex > 0 ? target.selectedIndex : 0;
+    setTriggerValue("submit", event);
   };
   const visibility = () => { if (document.hidden) release(); };
   window.addEventListener("pagehide", release);
