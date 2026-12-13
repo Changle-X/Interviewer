@@ -25,6 +25,8 @@ class Interview:
     text_mode: bool = False
     fallback: bool = False
     failures: list[str] = field(default_factory=list)
+    coach: bool = False
+    monitor: bool = False
 
     @property
     def can_review(self) -> bool:
@@ -99,7 +101,10 @@ def generate_next(interview: Interview, *, retry: bool = False) -> None:
             return
         try:
             question = api.interview_question(
-                interview.resume, interview.position, list(interview.history)
+                interview.resume,
+                interview.position,
+                list(interview.history),
+                coach=interview.coach,
             )
         except (api.FormatError, api.QuestionFormatError):
             interview.failures.append("追问格式")

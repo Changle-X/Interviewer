@@ -5,6 +5,7 @@ import streamlit as st
 
 import deepseek_api as api
 import demo_limits
+from supervision import Supervisor, LIMIT
 from interview_session import (
     Interview,
     MAX_POSITION,
@@ -44,8 +45,14 @@ def start(round_id, attempt):
         state.interview_error = str(exc)
         return
     state.interview = Interview(
-        position, resume, text_mode=state.get(f"mode_{round_id}") == "文字面试"
+        position,
+        resume,
+        text_mode=state.get(f"mode_{round_id}") == "文字面试",
+        coach=state.get(f"style_{round_id}") == "教练模式",
+        monitor=bool(state.get(f"monitor_{round_id}"))
+        and state.get(f"mode_{round_id}") == "语音面试",
     )
+    state.supervisor = Supervisor() if state.interview.monitor else None
     state.pending = "question"
 
 
@@ -101,7 +108,10 @@ def countdown(round_id):
     if not current or st.session_state.round_id != round_id or current.finished:
         return
     remaining = current.remaining
-    if remaining == 0:
+    if remaining == 0 or (
+        current.monitor
+        and st.session_state.supervisor.poll(f"{round_id}_{len(current.history)}")
+    ):
         st.rerun()
     minutes, seconds = divmod(remaining, 60)
     st.subheader(f"剩余时间 {minutes:02d}:{seconds:02d}", anchor=False)
@@ -166,6 +176,7 @@ def setup_form():
     state = st.session_state
     number = state.round_id
     st.title("准备一场模拟面试", anchor=False)
+    st.caption("第一次面试？从上方「新手引导」开始，生成准备清单，随时加入知识库。")
     st.write(
         "先简单介绍自己，面试官会根据你的岗位、简历和回答继续追问。30 分钟内不限题数，你也可以提前结束。"
     )
@@ -190,6 +201,17 @@ def setup_form():
     with st.form(f"setup_{number}", enter_to_submit=False):
         st.radio(
             "面试方式", ["语音面试", "文字面试"], horizontal=True, key=f"mode_{number}"
+        )
+        st.radio(
+            "训练风格",
+            ["真实面试模式", "教练模式"],
+            horizontal=True,
+            key=f"style_{number}",
+            help="真实模式直接提醒回到问题。教练模式提供答题思路和温和提示。",
+        )
+        st.checkbox("允许语音回答中途分析并打断（仅语音面试）", key=f"monitor_{number}")
+        st.caption(
+            f"开启后，每 10 秒且新增至少 40 字时，将问题和最近最多 240 字未提交转写发送给 DeepSeek。每场最多 {LIMIT} 次，按次占用共享额度。沉默和时长提醒在浏览器处理。关闭后不分析草稿。"
         )
         st.text_input(
             "意向岗位",
@@ -306,6 +328,13 @@ def conversation():
         if state.interview_error:
             st.error(state.interview_error)
         if current.question:
+            if current.coach:
+                with st.expander("教练提示 · 卡住时再看"):
+                    st.write(
+                        "先说目标岗位，再选一段相关经历，说明你的具体行动。"
+                        if not count
+                        else "先用一句话直接回答，再讲一个具体例子和依据。不确定时说清已知条件与下一步验证方法。"
+                    )
             if current.fallback:
                 st.caption(
                     "本题使用本地备用追问，已保留面试进度。下一次提交将再次尝试联网。"
@@ -315,7 +344,9 @@ def conversation():
                     st.text(current.question)
                     spoken = None
                 else:
-                    spoken = voice_input(state.round_id, count, current.question)
+                    spoken = voice_input(
+                        state.round_id, count, current.question, current
+                    )
             if not current.text_mode:
                 st.caption(
                     "点击麦克风开始，停止后可编辑并发送。摄像头仅本人可见，浏览器可能使用在线语音服务。"

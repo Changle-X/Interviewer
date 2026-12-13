@@ -7,6 +7,95 @@ export default function mount({ parentElement, data, setTriggerValue }) {
   const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   const devices = navigator.mediaDevices;
   let recognition = null, generation = 0, sent = false, timer;
+  // Streamlit 在同一题重绘时复用现有麦克风、未提交草稿和计时器。
+  const previous = parentElement.interviewController;
+  if (previous && previous.turn === data.turn && previous.draft === draft) {
+    previous.update(data, setTriggerValue);
+    return previous.cleanup;
+  }
+  previous?.destroy();
+  const hint = find("#hint");
+  let interval, began, lastWord, checked, pending, consumed = 0, spoken = "";
+  let seq = 0, breaks = 0, cooldown = 0, disabled = false, strikes = 0;
+  let durationWarned = false, disposal;
+  const prompts = {
+    silence: ["还需要时间思考吗？准备好后请继续。", "可以先说一个具体场景。你当时遇到了什么问题？"],
+    long: ["请简要总结你的回答。", "试着用一句话总结结论和依据。"],
+    off_topic: ["我先打断一下，请回到刚才的问题。", "先停一下。试着用一句话直接回答原问题，再补充例子。"],
+    repeat: ["这部分已经说过了，请补充新的信息。", "换个角度，举一个具体例子来支撑你的观点。"],
+    stuck: ["可以说说你的思路，或者说明暂时不会。", "先说你确定的部分。还需要哪些信息才能继续？"]
+  };
+
+  function interrupt(kind) {
+    if (!recognition || mic.disabled || sent || breaks >= 2 || Date.now() < cooldown) return;
+    breaks++;
+    cooldown = Date.now() + 20000;
+    const message = prompts[kind][data.coach ? 1 : 0];
+    cancel("已暂停，草稿已保留。点击开始语音输入继续，或编辑后发送。");
+    hint.textContent = message;
+    if (canSpeak) {
+      stopReading();
+      const line = new window.SpeechSynthesisUtterance(message);
+      line.lang = "zh-CN";
+      utterance = line;
+      line.onend = line.onerror = () => { if (utterance === line) stopReading(); };
+      try { synth.speak(line); } catch { stopReading(); }
+    }
+  }
+
+  function receive(reply) {
+    if (!pending || !reply || reply.turn !== data.turn || reply.seq !== pending.seq) return;
+    const age = Date.now() - pending.at;
+    pending = null;
+    if (!recognition || mic.disabled || age >= 10000 || sent) return;
+    if (reply.status === "limit") {
+      disabled = true;
+      hint.textContent = "本场实时分析已暂停，仍可继续作答。";
+    }
+    strikes = reply.status === "off_topic" ? strikes + 1 : 0;
+    if (strikes >= 2 || reply.status === "repeat" || reply.status === "stuck") interrupt(reply.status);
+  }
+
+  function observe() {
+    const now = Date.now();
+    if (!recognition || sent || mic.disabled || breaks >= 2 || now < cooldown) return;
+    if (now - lastWord >= 12000) return interrupt("silence");
+    if (!durationWarned && now - began >= 120000) {
+      durationWarned = true;
+      return interrupt("long");
+    }
+    if (pending && now - pending.at >= 10000) { pending = null; strikes = 0; }
+    if (disabled || pending || now - checked < 10000) return;
+    // 用户手动编辑过的旧草稿不能混进本次语音片段。
+    const chars = Array.from(spoken.trim());
+    if (chars.length - consumed < 40) return;
+    checked = now;
+    consumed = chars.length;
+    pending = {seq: ++seq, at: now};
+    setTriggerValue("observe", {turn: data.turn, seq, text: chars.slice(-240).join("")});
+  }
+
+  function destroy() {
+    clearTimeout(disposal);
+    window.removeEventListener("pagehide", release);
+    document.removeEventListener("visibilitychange", visibility);
+    release();
+    if (parentElement.interviewController === controller) delete parentElement.interviewController;
+  }
+  const controller = {
+    turn: data.turn, draft, destroy,
+    update(next, trigger) {
+      clearTimeout(disposal);
+      setTriggerValue = trigger;
+      receive(next.reply);
+    },
+    cleanup() {
+      if (data.monitor && (parentElement.host || parentElement).isConnected) {
+        disposal = setTimeout(destroy, 0);
+      } else destroy();
+    }
+  };
+  parentElement.interviewController = controller;
 
   const output = find("#question"), play = find("#play"), skip = find("#skip");
   const playStatus = find("#playStatus");
@@ -139,6 +228,9 @@ export default function mount({ parentElement, data, setTriggerValue }) {
   };
 
   function finish(message) {
+    clearInterval(interval);
+    pending = null;
+    strikes = 0;
     clearTimeout(timer);
     recognition = null;
     mic.disabled = false;
@@ -178,9 +270,19 @@ export default function mount({ parentElement, data, setTriggerValue }) {
       speech.continuous = true;
       speech.interimResults = true;
       const prefix = draft.value;
+      if (data.monitor) {
+        began = lastWord = checked = Date.now();
+        consumed = 0;
+        spoken = "";
+        interval = setInterval(observe, 1000);
+        hint.textContent = disabled ? "仅本地提醒" : "实时监督已开启 · 不会自动提交回答";
+      }
       speech.onresult = event => {
         if (recognition !== speech) return;
-        draft.value = prefix + Array.from(event.results, result => result[0].transcript).join("");
+        spoken = Array.from(event.results, result => result[0].transcript).join("");
+        const next = prefix + spoken;
+        if (draft.value !== next) lastWord = Date.now();
+        draft.value = next;
         update();
       };
       speech.onerror = event => {
@@ -218,6 +320,7 @@ export default function mount({ parentElement, data, setTriggerValue }) {
   }
   draft.oninput = update;
   discard.onclick = () => {
+    hint.textContent = "";
     draft.value = "";
     editor.hidden = true;
     status.textContent = "";
@@ -240,9 +343,5 @@ export default function mount({ parentElement, data, setTriggerValue }) {
     mic.disabled = true;
     status.textContent = "当前浏览器不支持语音识别，仍可打字回答。";
   }
-  return () => {
-    window.removeEventListener("pagehide", release);
-    document.removeEventListener("visibilitychange", visibility);
-    release();
-  };
+  return controller.cleanup;
 }

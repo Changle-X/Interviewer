@@ -6,6 +6,7 @@ import deepseek_api as api
 import demo_limits
 import interviewer
 import interview_page
+import preparation
 
 
 STEPS = {"initial": "初答", "rewrite": "追问与重答", "complete": "对照复盘"}
@@ -141,7 +142,7 @@ def interview_home():
                 args=(st.session_state.round_id,),
             )
         elif not current:
-            for name in ("错题集", "知识库"):
+            for name in ("新手引导", "错题集", "知识库"):
                 st.button(name, on_click=open_library, args=(name,))
             st.button(
                 "单题练习",
@@ -150,7 +151,9 @@ def interview_home():
                 args=("open_practice", True),
                 help="无需简历，可离线使用",
             )
-    if section:
+    if section == "新手引导":
+        preparation.guide()
+    elif section:
         interview_page.library(section)
     elif current:
         interview_page.conversation()

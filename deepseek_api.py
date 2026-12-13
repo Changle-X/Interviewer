@@ -137,8 +137,9 @@ def check_balance() -> None:
         raise QuotaError("DeepSeek 账户余额不足。")
 
 
-def _request(prompt: str, data: dict, limit: int) -> dict:
-    key = configured_key()
+def _request(prompt: str, data: dict, limit: int, *, key=None, timeout=(5, 25)) -> dict:
+    if key is None:
+        key = configured_key()
     if not key:
         raise ServiceError("未配置 DeepSeek 密钥。")
     payload = {
@@ -157,7 +158,7 @@ def _request(prompt: str, data: dict, limit: int) -> dict:
             URL,
             headers={"Authorization": f"Bearer {key}"},
             json=payload,
-            timeout=(5, 25),
+            timeout=timeout,
             allow_redirects=False,
         )
     except requests.Timeout:
@@ -303,7 +304,7 @@ class QuestionFormatError(ValueError):
 
 
 def interview_question(
-    resume: str, position: str, history: list[dict[str, str]]
+    resume: str, position: str, history: list[dict[str, str]], *, coach: bool = False
 ) -> str:
     """没有历史时直接返回固定开场，后续结合自我介绍和近期回答追问。"""
     if not has_content(resume) or not has_content(position):
@@ -322,7 +323,14 @@ def interview_question(
         "history": history if len(history) <= 16 else history[:1] + history[-15:],
         "round": len(history) + 1,
     }
-    result = _request(INTERVIEW_PROMPT, data, 256)
+    prompt = INTERVIEW_PROMPT
+    if coach:
+        prompt += (
+            "\n教练模式：用温和的短问句帮助候选人自己找到答案。"
+            "如果对方说不会，降低难度，只问一个更具体的前置步骤。"
+            "若偏题，引导回到原问题中最关键的一点。仍只输出一个问题，不替对方作答。"
+        )
+    result = _request(prompt, data, 256)
     if (
         not isinstance(result, dict)
         or set(result) != {"question"}

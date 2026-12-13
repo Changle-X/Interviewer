@@ -83,6 +83,8 @@ class InterviewTests(unittest.TestCase):
     def test_fixed_opening_and_manual_finish(self):
         # 保存模式快照，模拟表单卸载后迟到的事件。
         self.app.radio[0].set_value("语音面试")
+        self.app.radio[1].set_value("真实面试模式")
+        self.app.checkbox[0].uncheck()
         start = self.start()
         start.click().run()
         self.post.assert_not_called()
@@ -192,6 +194,38 @@ class InterviewTests(unittest.TestCase):
         self.answer(ANSWERS[0])
         self.assertTrue(self.media.call_args.kwargs["data"]["autoplay"])
         self.assertEqual(self.post.call_count, 1)
+
+    def test_preparation_and_library(self):
+        self.click("新手引导")
+        self.app.text_input[0].input("算法实习生")
+        self.app.text_area[0].input("NLL 模型")
+        self.click("生成准备指南")
+        self.click("立即练习")
+        self.app.text_area[-1].input("我参与了一个虚构的项目").run()
+        self.assertTrue(self.app.info)
+        self.click("加入知识库")
+        self.click("返回首页")
+        self.click("知识库")
+        self.assertTrue(any(t.value == "一分钟自我介绍" for t in self.app.text))
+        self.click("返回首页")
+        self.click("新手引导")
+        self.click("带着目标岗位去模拟面试")
+        self.assertEqual(self.app.text_input[0].value, "算法实习生")
+        self.assertEqual(self.app.radio[1].value, "教练模式")
+        self.post.assert_not_called()
+
+    def test_opt_in_required_for_monitor(self):
+        self.app.checkbox[0].check()
+        self.app.radio[1].set_value("教练模式")
+        self.start()
+        data = self.media.call_args.kwargs["data"]
+        self.assertTrue(data["monitor"] and data["coach"])
+        self.media.return_value = {
+            "observe": {"turn": "0_0", "seq": 1, "text": "虚构" * 21}
+        }
+        self.app.run()
+        self.post.assert_not_called()
+        self.assertFalse(self.state["interview"].history)
 
     def test_spoken_answers_share_turns_with_keyboard(self):
         self.start()

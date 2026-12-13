@@ -2,7 +2,7 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import mount from "../voice_input.mjs";
 
-function setup({ deny = false, support = true, synth, autoplay = false } = {}) {
+function setup({ deny = false, support = true, synth, autoplay = false, monitor = false } = {}) {
   const elements = {}, events = [], tracks = [], requests = [];
   const parentElement = {querySelector(selector) {
     return elements[selector] ??= {value: "", setAttribute() {}};
@@ -26,10 +26,54 @@ function setup({ deny = false, support = true, synth, autoplay = false } = {}) {
       return {getTracks:()=>[track], getVideoTracks:()=>[track]};
     }
   }});
-  const close = mount({parentElement, data:{turn:"2_1", limit:600,question:"你负责的项目是什么？",autoplay},
+  const render = reply => mount({parentElement, data:{turn:"2_1", limit:600,question:"你负责的项目是什么？",autoplay,monitor,reply},
     setTriggerValue:(name, value)=>events.push([name,value])});
-  return {elements, events, tracks, requests, close, speech:()=>speech};
+  const close = render();
+  return {elements, events, tracks, requests, close, render, speech:()=>speech};
 }
+
+test("仅连续两次跑题打断，保留草稿且不自动提交", async t => {
+  t.mock.timers.enable({apis:["Date","setInterval","setTimeout"]});
+  const {elements:e,speech,events,render,close} = setup({monitor:true});
+  e.textarea.value = "手动输入";
+  await e["#mic"].onclick();
+  const talk = text => speech().onresult({results:[[{transcript:text}]]});
+  talk("虚构".repeat(21));
+  t.mock.timers.tick(10000);
+  assert.equal(events[0][0],"observe");
+  assert.equal(events[0][1].text,"虚构".repeat(21));
+  render({seq:1, turn:"2_1", status:"off_topic"});
+  assert.ok(!speech().aborted);
+  talk("虚构".repeat(150));
+  t.mock.timers.tick(10000);
+  assert.equal(events[1][1].text.length,240);
+  render({seq:2,turn:"2_1",status:"off_topic"});
+  assert.ok(speech().aborted);
+  assert.equal(e.textarea.value,"手动输入" + "虚构".repeat(150));
+  assert.match(e["#hint"].textContent,/回到/);
+  assert.equal(events.length,2);
+  close();
+});
+
+test("沉默本地判断，停止后忽略迟到的监督", async t => {
+  t.mock.timers.enable({apis:["Date","setInterval","setTimeout"]});
+  const {elements:e,speech,events,render,close} = setup({monitor:true});
+  await e["#mic"].onclick();
+  t.mock.timers.tick(12000);
+  assert.equal(events.length,0);
+  assert.ok(speech().aborted);
+  await e["#mic"].onclick();
+  t.mock.timers.tick(20000);
+  close();
+  const other = setup({monitor:true});
+  await other.elements["#mic"].onclick();
+  other.speech().onresult({results:[[{transcript:"示例".repeat(25)}]]});
+  t.mock.timers.tick(10000);
+  await other.elements["#mic"].onclick();
+  other.render({turn:"2_1",seq:1,status:"repeat"});
+  assert.ok(!other.speech().aborted);
+  other.close();
+});
 
 test("独立授权，修改草稿后只发送一次文字", async () => {
   const {elements:e, requests, tracks, events, speech, close} = setup();

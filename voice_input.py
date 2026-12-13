@@ -1,4 +1,4 @@
-"""浏览器端预览和语音识别。只在用户确认发送后接收文字。"""
+"""浏览器端预览和语音识别。仅授权监督时接收限长的中间片段。"""
 
 from pathlib import Path
 
@@ -24,6 +24,7 @@ _media = st.components.v2.component(
     <small id="cameraStatus" role="status"></small>
     <video hidden muted autoplay playsinline aria-label="本人预览"></video>
     <small id="status" role="status"></small>
+    <div id="hint" role="status"></div>
     <div id="editor" hidden>
       <textarea aria-label="语音回答草稿" rows="4" placeholder="识别结果会显示在这里，停止后可修改"></textarea>
       <div class="controls">
@@ -43,6 +44,7 @@ _media = st.components.v2.component(
     button:hover {background:#e4f2ec;}
     #mic, #send {background:#106a59; color:white;}
     #mic[aria-pressed=true] {background:#a43333;}
+    #hint:not(:empty) {background:#e4f2ec; color:#164c41; padding:.8rem; border-radius:.7rem; margin:.6rem 0;}
     button:disabled {opacity:.5; cursor:default;}
     #count {margin-right:auto;}
     small:not(:empty) {display:block; margin:.45rem 0; line-height:1.5;}
@@ -53,10 +55,11 @@ _media = st.components.v2.component(
 )
 
 
-def voice_input(round_id: int, index: int, question: str) -> str | None:
+def voice_input(round_id: int, index: int, question: str, current) -> str | None:
     turn = f"{round_id}_{index}"
     autoplay = st.session_state.get("last_question_turn") != turn
     st.session_state.last_question_turn = turn
+    supervisor = st.session_state.supervisor if current.monitor else None
     result = _media(
         key=f"voice_{turn}",
         data={
@@ -64,12 +67,20 @@ def voice_input(round_id: int, index: int, question: str) -> str | None:
             "limit": MAX_ANSWER,
             "question": question,
             "autoplay": autoplay,
+            "coach": current.coach,
+            "monitor": current.monitor,
+            "reply": supervisor.reply if supervisor else None,
         },
         on_submit_change=lambda: None,
+        on_observe_change=lambda: None,
     )
     event = result.get("submit")
     if isinstance(event, dict) and event.get("turn") == turn:
         text = event.get("text")
         if isinstance(text, str):
             return text
+    if supervisor and supervisor.accept(
+        result.get("observe"), turn, question, current.remaining
+    ):
+        st.rerun()
     return None
