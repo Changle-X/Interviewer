@@ -26,6 +26,7 @@ def reset_round(practice=True):
         interview_error="",
         attempt=0,
         pending=False,
+        leaving=False,
         stage="initial",
         first_answer="",
         revised_answer="",
@@ -53,6 +54,8 @@ def submit(round_id, stage):
     state.service_error = ""
     if stage == "initial":
         state.online = state.get(f"draft_{round_id}_online", False)
+    if interviewer.practice_prompt(answer):
+        state.online = False
     state.submitted.add(stage)
     if stage == "initial":
         state.first_answer = answer
@@ -118,6 +121,10 @@ def open_library(section):
         st.session_state.section = section
 
 
+def set_leaving(value):
+    st.session_state.leaving = value
+
+
 def interview_home():
     interview_page.process_pending()
     current = st.session_state.interview
@@ -133,15 +140,7 @@ def interview_home():
                 on_click=interview_page.end_interview,
                 args=(st.session_state.round_id,),
             )
-        elif current:
-            st.button(
-                "返回首页",
-                key="leave_interview",
-                on_click=navigate,
-                args=("leave_interview", False),
-                type="tertiary",
-            )
-        else:
+        elif not current:
             for name in ("错题集", "知识库"):
                 st.button(name, on_click=open_library, args=(name,))
             st.button(
@@ -155,6 +154,27 @@ def interview_home():
         interview_page.library(section)
     elif current:
         interview_page.conversation()
+        if current.finished:
+            if current.history and not current.report:
+                if st.session_state.leaving:
+                    st.warning("确认放弃复盘？离开会清空本场对话，之后无法生成复盘。")
+                    st.button("留下生成复盘", on_click=set_leaving, args=(False,))
+                    st.button("确认放弃并返回首页", on_click=reset_round, args=(False,))
+                else:
+                    st.button(
+                        "放弃复盘并返回首页",
+                        type="tertiary",
+                        on_click=set_leaving,
+                        args=(True,),
+                    )
+            else:
+                if current.report:
+                    st.warning(
+                        "返回首页会清空完整复盘和对话，请先下载。复习卡片会保留至本会话结束。"
+                    )
+                st.button(
+                    "返回首页", on_click=reset_round, args=(False,), type="tertiary"
+                )
     else:
         interview_page.setup_form()
 
@@ -178,6 +198,7 @@ def header(stage, available):
         items.append(f'<li class="{status}"><b>{number}</b>{name}</li>')
     st.html('<ol class="steps">' + "".join(items) + "</ol>")
     st.title(interviewer.QUESTION, anchor=False)
+    st.caption("练习仅保留在当前会话，刷新或离开本轮会丢失进度。")
 
 
 def answer_form(stage, available):
@@ -296,6 +317,10 @@ def show_comparison():
         st.text(result.suggestion)
         with st.expander("按三个维度自行核对"):
             self_check()
+        return
+    if not result.rows and not result.fallback:
+        st.info(result.suggestion)
+        st.caption("点击「重新练习」，先回答上面的小问题，再补充判断依据。")
         return
     if result.fallback:
         reason = state.service_error or "模拟反馈不可用。"

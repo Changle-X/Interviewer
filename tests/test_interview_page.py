@@ -101,7 +101,7 @@ class InterviewTests(unittest.TestCase):
         self.click("结束面试")
         self.assertTrue(self.state["interview"].finished)
         self.assertEqual(self.post.call_count, 3)
-        self.click("生成复盘")
+        self.click("生成本场面试复盘")
         self.app.run()
         self.assertFalse(self.state["interview"].resume)
         self.assertFalse(self.app.chat_input)
@@ -134,6 +134,53 @@ class InterviewTests(unittest.TestCase):
         self.assertTrue(self.app.info)
         self.assertEqual(self.post.call_count, 4)
 
+    def test_download_and_repeat_exercise(self):
+        self.start()
+        self.answer("\u200b")
+        self.assertFalse(self.state["interview"].history)
+        self.post.assert_not_called()
+        for answer in ANSWERS:
+            self.answer(answer)
+        self.click("结束面试")
+        self.click("放弃复盘并返回首页")
+        self.click("留下生成复盘")
+        self.click("生成本场面试复盘")
+        self.assertTrue(self.app.get("download_button"))
+        exported = self.app.code[0].value
+        self.assertIn(ANSWERS[-1], exported)
+        self.assertIn(REPORT["turns"][-1]["template"], exported)
+        self.assertNotIn(RESUME, exported)
+        self.click("返回首页")
+        self.click("错题集")
+        self.app.text_area[0].input("……")
+        with patch("demo_limits.reserve") as reserve:
+            self.click("检查我的回答")
+            reserve.assert_not_called()
+        draft = "固定其他条件，对比两组重复率。"
+        response = {
+            "improved": True,
+            "quote": draft,
+            "feedback": "给出了对照条件和指标。",
+        }
+        self.post.side_effect = [
+            reply({**response, "quote": "不存在"}),
+            reply(response),
+        ]
+        self.app.text_area[0].input(draft)
+        self.click("检查我的回答")
+        self.assertTrue(self.app.error)
+        self.assertNotIn("assessment", self.state["review_cards"][0])
+        self.app.text_area[0].input(draft)
+        old = self.click("检查我的回答")
+        old.click().run()
+        self.app.run()
+        self.assertEqual(self.post.call_count, 6)
+        self.assertTrue(self.app.success)
+        self.click("返回首页")
+        self.click("错题集")
+        self.assertTrue(self.app.success)
+        self.assertEqual(self.post.call_count, 6)
+
     def test_autoplay_only_once_per_question(self):
         self.start()
         self.assertTrue(self.media.call_args.kwargs["data"]["autoplay"])
@@ -162,7 +209,7 @@ class InterviewTests(unittest.TestCase):
         self.click("结束面试")
         self.assertTrue(self.state["interview"].finished)
         self.assertEqual(self.post.call_count, 3)
-        self.click("生成复盘")
+        self.click("生成本场面试复盘")
         self.app.run()
         self.assertFalse(self.app.chat_input)
         self.assertEqual(self.post.call_count, 4)
@@ -189,7 +236,7 @@ class InterviewTests(unittest.TestCase):
             self.answer(text)
         self.app.run()
         self.click("结束面试")
-        self.click("生成复盘")
+        self.click("生成本场面试复盘")
         self.assertFalse(self.app.chat_input)
         self.assertEqual(self.post.call_count, 4)
         self.assertFalse(self.state["interview"].report)
@@ -313,7 +360,9 @@ class InterviewTests(unittest.TestCase):
         self.assertEqual(len(self.state["interview"].history), 1)
         self.assertEqual(len(self.app.chat_input), 1)
         self.click("结束面试")
-        self.click("返回首页")
+        self.click("放弃复盘并返回首页")
+        self.assertTrue(self.state["interview"].history)
+        self.click("确认放弃并返回首页")
         self.assertIsNone(self.state["interview"])
 
     def test_midway_balance_failure(self):

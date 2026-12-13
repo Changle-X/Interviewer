@@ -3,8 +3,16 @@
 import streamlit as st
 
 import deepseek_api as api
-from interview_session import Interview, MAX_POSITION, build_report, generate_next
-from interviewer import MAX_ANSWER
+import demo_limits
+from interview_session import (
+    Interview,
+    MAX_POSITION,
+    build_report,
+    generate_next,
+    report_markdown,
+    check_exercise,
+)
+from interviewer import MAX_ANSWER, has_content
 from voice_input import voice_input
 from resume_input import MAX_RESUME, MAX_UPLOAD_BYTES, parse_resume
 
@@ -22,7 +30,7 @@ def start(round_id, attempt):
     position = state[f"position_{round_id}"].strip()
     uploaded = state.get(f"word_{round_id}")
     try:
-        if not position or len(position) > MAX_POSITION:
+        if not has_content(position) or len(position) > MAX_POSITION:
             raise ValueError(f"请填写意向岗位，最多 {MAX_POSITION} 字。")
         if uploaded is not None and uploaded.size > MAX_UPLOAD_BYTES:
             raise ValueError("Word 文档不能超过 2 MiB。")
@@ -150,6 +158,24 @@ def setup_form():
     st.write(
         "先简单介绍自己，面试官会根据你的岗位、简历和回答继续追问。30 分钟内不限题数，你也可以提前结束。"
     )
+    with st.expander("练完能得到什么？查看虚构示例"):
+        st.write("初答：我们优化了检索效果。")
+        st.write("追问：其中哪一步是你亲手完成的？")
+        st.write("重答：我清理了重复书名，但没有单独验证清洗对检索效果的影响。")
+        st.write(
+            "复盘会区分个人行动与团队结果。你可以在错题集练习如何设计对照，再检查新回答是否补上依据。"
+        )
+    st.caption("刷新或关闭页面会丢失进度和复习卡片。面试后请先下载复盘再离开。")
+    notice = demo_limits.check_capacity(1)
+    if not notice and not api.configured_key():
+        notice = "尚未配置 DeepSeek，简历面试暂不可用。"
+    if notice:
+        st.warning(notice + " 可直接选择上方「单题练习」，无需简历。")
+        if state.interview_error:
+            st.error(state.interview_error)
+        st.button("重新检查可用状态")
+        if not state.attempt:
+            return
     with st.form(f"setup_{number}", enter_to_submit=False):
         st.text_input(
             "意向岗位",
@@ -178,6 +204,7 @@ def setup_form():
                 "开始面试",
                 type="primary",
                 key=f"start_{number}_{state.attempt}",
+                disabled=bool(notice),
                 on_click=start,
                 args=(number, state.attempt),
             )
@@ -191,6 +218,17 @@ def conversation():
     if current.finished:
         st.title("面试已结束", anchor=False)
         if current.report:
+            markdown = report_markdown(current)
+            st.download_button(
+                "下载复盘 Markdown",
+                markdown,
+                file_name="interview-review.md",
+                mime="text/markdown",
+                on_click="ignore",
+            )
+            with st.expander("复制完整复盘"):
+                st.caption("使用代码框右上角的复制按钮。")
+                st.code(markdown, language=None)
             show_report(current.report)
         elif current.history:
             if state.interview_error:
@@ -201,18 +239,24 @@ def conversation():
             if len(current.history) > 32:
                 st.caption("本场对话较长，将从全部问答中均匀抽取 32 轮复盘。")
             st.button(
-                "重试复盘" if state.interview_error else "生成复盘",
+                "重试复盘" if state.interview_error else "生成本场面试复盘",
+                type="primary",
                 key=f"review_{state.round_id}_{state.attempt}",
                 on_click=retry,
                 args=(state.round_id, state.attempt),
             )
         else:
             st.info("本场尚未提交回答。")
-        st.subheader("对话回看", anchor=False)
+
     else:
         countdown(state.round_id)
+        st.caption("请勿刷新，刷新会丢失本场进度。")
     st.text(f"意向岗位 · {current.position}")
-    with st.container(key="conversation"):
+    with (
+        st.expander("查看完整对话")
+        if current.finished
+        else st.container(key="conversation")
+    ):
         for turn in current.history:
             with st.chat_message("assistant"):
                 st.text(turn["question"])
@@ -266,6 +310,58 @@ def show_report(report):
                 st.text(row["exercise"])
             st.markdown("**回答模板**")
             st.text(row["template"])
+            if row["topic"]:
+                st.text(row["topic"])
+                st.text(row["knowledge"])
+
+
+def request_assessment(i, attempt):
+    card = st.session_state.review_cards[i]
+    if card.get("attempt", 0) == attempt:
+        card["attempt"] = attempt + 1
+        card["pending"] = True
+
+
+def exercise_form(i, card):
+    # 卡片只保留当前会话内最近一次检查的结果。控件变化不会请求模型。
+    attempt = card.get("attempt", 0)
+    with st.form(f"exercise_form_{i}", enter_to_submit=False):
+        draft = st.text_area(
+            "练习草稿",
+            key=f"exercise_{i}",
+            max_chars=MAX_ANSWER,
+            placeholder="先独立回答。离开本页会清空草稿。",
+        )
+        st.caption(
+            "点击检查后会将原题、薄弱点、变式题和新回答发送给 DeepSeek，消耗一次请求。"
+        )
+        st.form_submit_button(
+            "检查我的回答",
+            key=f"assess_{i}_{attempt}",
+            on_click=request_assessment,
+            args=(i, attempt),
+        )
+    if card.pop("pending", False):
+        try:
+            with st.spinner("正在核对薄弱点…"):
+                card["assessment"] = check_exercise(card, draft)
+        except (ValueError, api.ServiceError) as exc:
+            st.error(
+                str(exc)
+                if isinstance(exc, api.ServiceError)
+                else "请检查回答内容，或稍后重试。未更新检查结果。"
+            )
+        except Exception:
+            st.error("本次检查失败，未更新检查结果。")
+    result = card.get("assessment")
+    if result:
+        st.caption("上次检查结果 · 仅针对当次回答")
+        if result["improved"]:
+            st.success("已改善 · 本次练习已掌握")
+        else:
+            st.info("仍需练习 · 补充依据后可再次检查")
+        st.text(result["quote"])
+        st.text(result["feedback"])
 
 
 def library(section):
@@ -294,11 +390,6 @@ def library(section):
                 st.text(card["weakness"])
                 st.markdown("**再练一次**")
                 st.text(card["exercise"])
-                st.text_area(
-                    "练习草稿",
-                    key=f"exercise_{i}",
-                    max_chars=MAX_ANSWER,
-                    placeholder="先尝试独立回答，离开本页后草稿清空。",
-                )
+                exercise_form(i, card)
                 with st.expander("查看回答模板"):
                     st.text(card["template"])

@@ -1,5 +1,6 @@
 """只在内存中处理粘贴的简历或 Word 正文。"""
 
+from interviewer import has_content
 from io import BytesIO
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
@@ -62,9 +63,9 @@ def parse_resume(text: str, docx: bytes | None = None) -> str:
             raise ValueError(
                 "无法解析简历，请上传有效的 .docx 文件或粘贴文字。"
             ) from None
-        if not text:
+        if not has_content(text):
             raise ValueError("未提取到简历正文，请粘贴文字或上传含文字的 .docx 文件。")
-    if not text:
+    if not has_content(text):
         raise ValueError("请粘贴简历文字或上传 Word 文档。")
     if len(text) > MAX_RESUME:
         raise ValueError(f"简历正文不能超过 {MAX_RESUME} 字，请精简后再试。")

@@ -1,6 +1,7 @@
 """面试练习的本地规则、引文校验和离线备用流程。"""
 
 import re
+from fact_checks import check_excerpt
 from dataclasses import dataclass
 
 
@@ -22,21 +23,21 @@ DIMENSIONS = {
         "个人行动",
         "你亲手改了哪一项？",
         "写出了个人操作。",
-        "还看不出你亲手改了什么。",
+        "暂未识别到明确的个人操作。",
         "区分了自己和队友的工作",
     ),
     "evidence": Dimension(
         "验证证据",
         "可以用什么对照单独判断这项改动的效果？",
         "提到了对照方法。",
-        "还缺少单独验证这项改动的依据。",
+        "暂未识别到明确的对照证据。",
         "说明了如何对照，以及实际观察到了什么",
     ),
     "boundary": Dimension(
         "结论边界",
         "哪些结果还不能单独归因于你的改动？",
         "说明了归因或适用范围的限制。",
-        "还没说清哪些结论不能下。",
+        "暂未识别到明确的结论边界。",
         "说明了其他影响因素或结论的局限",
     ),
 }
@@ -81,7 +82,7 @@ _ACTION = re.compile(
     r"(?:这次|亲手|亲自|自己|独立|主要|只|还|先|已经|实际|负责|单独|手动|重新|也)*"
     r"(?:(?:在|给|对|把|将|用|从|为).{1,24}?)?"
     r"(?:加入|添加|增加|加|修改|改成|调低|调高|调整|改|实现|编写|写|整理|清洗|标注|修复|"
-    r"设计|搭建|训练(?!集)|移除|删除|替换|引入|重构|固定|对比|比较|优化|做|测试|验证)"
+    r"去掉|去除|过滤|清理|去重|合并|拆分|排查|修正|部署|处理|开发|设计|搭建|训练(?!集)|移除|删除|替换|引入|重构|固定|对比|比较|优化|做|测试|验证)"
     r".+"
 )
 _LIMIT = re.compile(
@@ -90,8 +91,43 @@ _LIMIT = re.compile(
 )
 
 
+def practice_prompt(answer: str) -> str:
+    """只对单题练习中的明确卡顿或跑题给出较小的任务。"""
+    text = re.sub(r"[\s，。！？,.!?]", "", answer)
+    if re.fullmatch(
+        r"(?:我)?(?:不理解|没听懂|不懂|看不懂)(?:题目|问题|这道题|什么意思)?", text
+    ):
+        return "换个说法，最近一次作业里你亲手改了什么？"
+    if re.fullmatch(
+        r"(?:我)?(?:太紧张了?|想不起来了?|忘了|不知道怎么说|不知道怎么表达)", text
+    ):
+        return "先回想最近交过的一份作业，你提交的文件里有什么内容？"
+    if re.fullmatch(
+        r"(?:我)?(?:没[有做过]*|从没做过)(?:相关|类似)?(?:项目经验|项目经历|项目|经历|经验)",
+        text,
+    ):
+        return "可以从课程作业说起，你独立完成过哪一个步骤？"
+    if re.fullmatch(
+        r"(?:我)?(?:暂时|完全|也|还|真的)?(?:不知道|不会|不清楚|不了解|不会回答|不知道怎么回答|答不上来|跳过)(?:了|啊|呢)?",
+        text,
+    ):
+        return "把问题拆小一点，最近一次课程实验中你具体负责哪件事？"
+    if re.search(
+        r"晚饭|火锅|散步|吃饭|辣椒|口感|天气|逛街|打游戏|看电影|旅游|睡觉|早饭|午饭",
+        text,
+    ) and not re.search(
+        r"课程|项目|实验|系统|数据|程序|代码|研究|算法|模型|设计|开发|分析|python",
+        text,
+        re.I,
+    ):
+        return "请回到项目经历，从一次课程作业或实验说起，你当时负责什么？"
+    return ""
+
+
 def _candidates(answer: str):
     """条件可能跨分句，否定可能只修饰后一项操作。保留引文的上下文。"""
+    if practice_prompt(answer):
+        return
     for raw in re.split(r"[。！？!?；;\n\r]", answer):
         sentence = raw.strip()
         if not sentence:
@@ -116,7 +152,8 @@ def _candidates(answer: str):
         if (
             re.search(r"对照|对比|比较|消融|A/B", sentence)
             and re.search(
-                r"固定|保持|相同|同一|不变|有无|仅改变|只改|基线|两组", sentence
+                r"固定|保持|相同|同一|不变|有无|前后|之前.{1,12}之后|仅改变|只改|基线|两组",
+                sentence,
             )
             and not _UNCERTAIN.search(sentence)
             and not _NEGATED.search(sentence)
@@ -153,11 +190,18 @@ def mock_comparison(first: str, revised: str) -> dict:
     return {"first": _clues(first), "revised": _clues(revised)}
 
 
+def has_content(text: str) -> bool:
+    return any(c.isalnum() and c not in "\u115f\u1160\u3164\uffa0" for c in text)
+
+
 def require_answer(answer: str) -> None:
     if not isinstance(answer, str) or not answer.strip():
         raise ValueError("回答不能为空，请写下你的回答后再提交。")
     if len(answer) > MAX_ANSWER:
         raise ValueError(f"每版回答最多 {MAX_ANSWER} 字，请精简后提交。")
+    compact = "".join(c for c in answer if c.isalnum())
+    if not has_content(answer) or re.fullmatch(r"(.{1,8})\1{5,}", compact):
+        raise ValueError("请填写有效回答，不能只输入符号、不可见字符或连续重复的内容。")
 
 
 def require_fields(value, keys) -> None:
@@ -166,8 +210,9 @@ def require_fields(value, keys) -> None:
 
 
 def require_quote(quote, answer: str) -> None:
-    if not isinstance(quote, str) or not quote.strip() or quote not in answer:
+    if not isinstance(quote, str) or not has_content(quote) or quote not in answer:
         raise ValueError("无法在对应回答中找到引文。")
+    check_excerpt(quote, answer)
 
 
 def fallback_follow_up(answer: str) -> FollowUp:
@@ -182,6 +227,9 @@ def fallback_comparison() -> Comparison:
 
 def generate_follow_up(answer: str) -> FollowUp:
     require_answer(answer)
+    prompt = practice_prompt(answer)
+    if prompt:
+        return FollowUp(_excerpt(answer), prompt)
     try:
         result = mock_follow_up(answer)
         require_fields(result, ("focus", "quote"))
@@ -227,4 +275,7 @@ def compare_answers(first: str, revised: str) -> Comparison:
         ComparisonRow(dimension, result["first"][key], result["revised"][key])
         for key, dimension in DIMENSIONS.items()
     )
+    prompt = practice_prompt(revised)
+    if prompt:
+        return Comparison((), prompt)
     return Comparison(rows, _suggestion(revised, result["revised"]))

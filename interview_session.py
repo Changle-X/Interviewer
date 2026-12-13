@@ -77,6 +77,44 @@ def generate_next(interview: Interview, *, retry: bool = False) -> None:
         interview.question = question
 
 
+def check_exercise(card: dict, answer: str) -> dict:
+    require_answer(answer)
+    if not api.configured_key():
+        raise api.ServiceError("当前未配置联网服务，可先对照模板自查。")
+    notice = demo_limits.reserve()
+    if notice:
+        raise api.QuotaError(notice)
+    return api.assess_exercise(card, answer)
+
+
+def report_markdown(interview: Interview) -> str:
+    """动态内容统一缩进为代码块，避免下载后被解释为 HTML 或外链。"""
+    report = interview.report
+    lines = ["# 模拟面试复盘"]
+
+    def block(label, value):
+        if value:
+            lines.extend(["", "### " + label, ""])
+            lines.extend("    " + line for line in value.splitlines())
+
+    block("岗位", interview.position)
+    block("总体反馈", report["overall"])
+    for row in report["turns"]:
+        lines.extend(["", f"## 第 {row['turn']} 题"])
+        block("面试原题", interview.history[row["turn"] - 1]["question"])
+        for key, label in (
+            ("quote", "回答摘录"),
+            ("analysis", "分析"),
+            ("weakness", "薄弱点"),
+            ("exercise", "专项练习"),
+            ("template", "回答模板"),
+            ("topic", "知识点"),
+            ("knowledge", "知识说明"),
+        ):
+            block(label, row[key])
+    return "\n".join(lines) + "\n"
+
+
 def build_report(interview: Interview, state) -> None:
     if not interview.finished or not interview.history or interview.report is not None:
         return

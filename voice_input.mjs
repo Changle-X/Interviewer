@@ -94,8 +94,11 @@ export default function mount({ parentElement, data, setTriggerValue }) {
     play.disabled = !canSpeak || sent || !!recognition || mic.disabled && !!Recognition && !!devices?.getUserMedia;
     const length = Array.from(draft.value).length;
     count.textContent = length + " / " + data.limit + (length > data.limit ? "，请精简" : "");
+    const compact = draft.value.replace(/[\u115f\u1160\u3164\uffa0]/gu, "").replace(/[^\p{L}\p{N}]/gu, "");
+    const invalid = !compact || /^(.{1,8})\1{5,}$/u.test(compact);
+    if (invalid && length) count.textContent += "，请填写有效回答";
     draft.readOnly = !!recognition;
-    send.disabled = sent || !!recognition || !draft.value.trim() || length > data.limit;
+    send.disabled = sent || !!recognition || invalid || length > data.limit;
     discard.disabled = !!recognition || sent;
   }
 

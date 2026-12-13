@@ -45,6 +45,11 @@ test("独立授权，修改草稿后只发送一次文字", async () => {
   assert.ok(e["#send"].disabled);
   await e["#mic"].onclick();
   assert.equal(events.length,0);
+  for (const value of ["\u200b", "！？", "啊".repeat(600)]) {
+    e.textarea.value=value;
+    e.textarea.oninput();
+    assert.ok(e["#send"].disabled);
+  }
   e.textarea.value="甲".repeat(601);
   e.textarea.oninput();
   assert.ok(e["#send"].disabled);
