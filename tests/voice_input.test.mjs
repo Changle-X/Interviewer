@@ -1,0 +1,82 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import mount from "../voice_input.mjs";
+
+function setup({ deny = false, support = true } = {}) {
+  const elements = {}, events = [], tracks = [], requests = [];
+  const parentElement = {querySelector(selector) {
+    return elements[selector] ??= {value: "", setAttribute() {}};
+  }};
+  let speech;
+  class Recognition {
+    start() { speech = this; }
+    stop() { this.onend(); }
+    abort() { this.aborted = true; }
+  }
+  globalThis.window = {SpeechRecognition: support && Recognition, addEventListener(){}, removeEventListener(){}};
+  globalThis.document = {addEventListener(){}, removeEventListener(){}};
+  Object.defineProperty(navigator, "mediaDevices", {configurable:true, value:{
+    async getUserMedia(options) {
+      requests.push(options);
+      if (deny) throw new Error();
+      const track = {stop(){ this.stopped = true; }};
+      tracks.push(track);
+      return {getTracks:()=>[track], getVideoTracks:()=>[track]};
+    }
+  }});
+  const close = mount({parentElement, data:{turn:"2_1", limit:600},
+    setTriggerValue:(name, value)=>events.push([name,value])});
+  return {elements, events, tracks, requests, close, speech:()=>speech};
+}
+
+test("独立授权，修改草稿后只发送一次文字", async () => {
+  const {elements:e, requests, tracks, events, speech, close} = setup();
+  assert.equal(requests.length,0);
+  await e["#camera"].onclick();
+  await e["#mic"].onclick();
+  assert.equal(requests[0].audio,false);
+  assert.equal(requests[1].video,false);
+  assert.ok(tracks[1].stopped);
+  assert.equal(speech().lang,"zh-CN");
+  speech().onresult({results:[[{transcript:"虚构"}],[{transcript:"项目"}]]});
+  assert.equal(e.textarea.value,"虚构项目");
+  assert.ok(e["#send"].disabled);
+  await e["#mic"].onclick();
+  assert.equal(events.length,0);
+  e.textarea.value="甲".repeat(601);
+  e.textarea.oninput();
+  assert.ok(e["#send"].disabled);
+  e.textarea.value="修订后的虚构回答";
+  e.textarea.oninput();
+  e["#send"].onclick();
+  e["#send"].onclick();
+  assert.deepEqual(events,[["submit",{turn:"2_1",text:"修订后的虚构回答"}]]);
+  assert.ok(tracks[0].stopped);
+  close();
+});
+
+test("拒绝授权和不支持识别时不提交", async () => {
+  const {elements:e,events,close} = setup({deny:true});
+  await e["#camera"].onclick();
+  await e["#mic"].onclick();
+  assert.match(e["#status"].textContent,/权限/);
+  assert.match(e["#cameraStatus"].textContent,/权限/);
+  assert.equal(events.length,0);
+  close();
+  const other=setup({support:false});
+  assert.ok(other.elements["#mic"].disabled);
+  other.close();
+});
+
+test("退出面试中止识别并关闭摄像头，迟到的授权也会释放", async () => {
+  const {elements:e,tracks,speech,close}=setup();
+  await e["#camera"].onclick();
+  await e["#mic"].onclick();
+  close();
+  assert.ok(speech().aborted && tracks.every(t=>t.stopped));
+  const late=setup();
+  const pending=late.elements["#camera"].onclick();
+  late.close();
+  await pending;
+  assert.ok(late.tracks[0].stopped);
+});

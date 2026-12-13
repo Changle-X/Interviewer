@@ -29,6 +29,8 @@ class InterviewTests(unittest.TestCase):
             return mock.start()
 
         stub("deepseek_api.configured_key", return_value="dummy")
+        # AppTest 没有浏览器组件注册表，模拟组件的确认发送事件。
+        self.media = stub("voice_input._media", return_value={})
         self.balance = stub("requests.get")
         self.balance.return_value.status_code = 200
         self.balance.return_value.json.return_value = {"is_available": True}
@@ -86,6 +88,26 @@ class InterviewTests(unittest.TestCase):
         self.assertIsNone(self.state["interview"])
         self.assertEqual(self.app.text_area[0].value, "")
         self.assertEqual(self.state["requests_used"], 3)
+
+    def test_spoken_answers_share_turns_with_keyboard(self):
+        self.start()
+        self.media.return_value = {"submit": {"turn": "1_0", "text": ANSWERS[0]}}
+        self.app.run()
+        self.assertFalse(self.app.exception)
+        self.app.run()  # 上一道题的迟到事件
+        self.assertEqual(self.post.call_count, 2)
+        self.assertEqual(self.state["interview"].history[0]["answer"], ANSWERS[0])
+        self.media.return_value = {}
+        self.answer(ANSWERS[1])
+        self.media.return_value = {"submit": {"turn": "1_2", "text": ANSWERS[2]}}
+        self.app.run()
+        self.assertFalse(self.app.exception)
+        self.assertTrue(self.state["interview"].finished)
+        self.assertFalse(self.app.chat_input)
+        self.assertEqual(self.post.call_count, 3)
+        self.media.reset_mock()
+        self.app.run()
+        self.media.assert_not_called()
 
     def test_empty_form(self):
         self.start(" ")

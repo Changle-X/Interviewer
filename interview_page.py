@@ -5,6 +5,7 @@ import streamlit as st
 import deepseek_api as api
 from interview_session import Interview, MAX_POSITION, ROUNDS, ask_next
 from interviewer import MAX_ANSWER
+from voice_input import voice_input
 from resume_input import MAX_RESUME, MAX_UPLOAD_BYTES, parse_resume
 
 
@@ -36,7 +37,7 @@ def start(round_id, attempt):
     state.pending = True
 
 
-def answer(round_id, index):
+def answer(round_id, index, text=None):
     state = st.session_state
     current = state.interview
     if (
@@ -47,7 +48,7 @@ def answer(round_id, index):
     ):
         return
     try:
-        current.answer(state[f"reply_{round_id}_{index}"])
+        current.answer(state[f"reply_{round_id}_{index}"] if text is None else text)
     except ValueError as exc:
         state.interview_error = str(exc)
         return
@@ -168,6 +169,14 @@ def conversation():
         if state.interview_error:
             st.error(state.interview_error)
         if current.question:
+            st.caption(
+                "摄像头仅供本人预览。浏览器可能将音频发送给语音识别服务。"
+                "停止后可编辑草稿，点击发送才提交文字。"
+            )
+            spoken = voice_input(state.round_id, count)
+            if spoken is not None:
+                answer(state.round_id, count, spoken)
+                st.rerun()
             st.chat_input(
                 "输入你的回答，按 Enter 发送",
                 max_chars=MAX_ANSWER,
