@@ -212,8 +212,12 @@ def generate_next(interview: Interview, *, retry: bool = False) -> None:
         else:
             if not interview.expire():
                 interview.question = question
-                if interview.guided and probe and not on_topic(probe, question):
-                    interview.question = probe["example"]
+                if probe and not on_topic(probe, question):
+                    if interview.guided:
+                        interview.question = probe["example"]
+                    else:
+                        # 直接面试允许自由追问，不能把实际未问的方向记为已考察。
+                        interview.active_probe = None
                 if observation and interview.probes:
                     prev = interview.probes[-1]
                     if (

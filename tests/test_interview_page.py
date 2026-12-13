@@ -232,6 +232,54 @@ class InterviewTests(unittest.TestCase):
             self.balance.assert_not_called()
             self.post.assert_not_called()
 
+    def test_empty_guide_symbols_do_not_break_online_questions(self):
+        self.click("新手引导")
+        self.app.text_area[0].input("。。。")
+        self.click("下一步")
+        self.click("我还不清楚")
+        self.app.text_area[0].input("\u200b")
+        self.click("下一步")
+        for _ in range(4):
+            self.click("我还不清楚")
+        self.click("按照推荐方案开始训练")
+        self.answer("我第一次参加面试。")
+        self.assertEqual(self.post.call_count, 1)
+        self.assertFalse(self.state["interview"].fallback)
+
+    def test_skip_all_after_import_does_not_reuse_material(self):
+        self.click("新手引导")
+        self.app.text_area[1].input("大三 专业：数学\n项目：虚构扫雷建模")
+        self.app.text_area[2].input("需要 Python")
+        self.click("提取简历信息")
+        self.click("上一步")
+        self.click("暂时都不确定，直接看看面试流程")
+        self.assertNotIn("扫雷", self.state["prep_material"])
+        self.assertNotIn("编程基础", self.state["prep_plan"]["areas"])
+        self.assertEqual(self.state["guide_answers"], {})
+        self.post.assert_not_called()
+
+    def test_reimport_does_not_merge_previous_resume(self):
+        self.click("新手引导")
+        self.app.text_area[1].input(
+            "大三 专业：数学\n求职意向：算法实习生\n项目：虚构扫雷建模"
+        )
+        self.click("提取简历信息")
+        self.click("上一步")
+        self.app.text_area[1].input("大二 专业：物理")
+        self.click("提取简历信息")
+        self.click("我还不清楚")
+        self.assertEqual(self.app.text_area[0].value, "")
+        self.assertNotIn("扫雷", self.state["guide_answers"].get("project", ""))
+        self.post.assert_not_called()
+
+    def test_direct_question_does_not_record_unasked_topic(self):
+        self.start("算法实习生", "虚构项目中使用 NLL")
+        self.answer("我做过一个检索项目。")
+        self.answer("我负责整理标签。")
+        current = self.state["interview"]
+        self.assertEqual(current.history[1]["question"], QUESTIONS[0])
+        self.assertFalse(any(p["area"] == "概率统计" for p in current.probes))
+
     def test_skip_all_and_revise(self):
         self.click("新手引导")
         self.click("暂时都不确定，直接看看面试流程")

@@ -346,6 +346,14 @@ def next_probe(c):
 def on_topic(probe, question):
     """联网问题至少要包含目标领域或示例情境的线索。"""
     area = CATALOG[probe["area"]]
+    if area.name == "概率统计":
+        patterns = (
+            r"NLL|负对数似然",
+            r"对数|log",
+            r"概率|预测得更好",
+            r"联合似然|相互独立|独立观测",
+        )
+        return bool(re.search(patterns[probe["depth"]], question, re.I))
     if re.search(area.pattern, question, re.I) or area.name in question:
         return True
     anchors = area.points.split("、") + re.findall(r"[一-龥]{2,}", area.intro)
@@ -383,7 +391,7 @@ def record(c, answer):
         if (
             depth == 3
             and re.search("相加|加起来|求和", answer)
-            and not re.search("对数|不能|不是|不应", answer)
+            and not re.search("对数|不|没|无须|避免|别|相乘|连乘|乘起来|错误", answer)
         ):
             reason = "概念误解"
         elif depth == 2 and re.fullmatch(
@@ -400,7 +408,7 @@ def record(c, answer):
         elif (
             depth == 3
             and re.search("相乘|连乘|乘起来", answer)
-            and not re.search("不|没|？", answer)
+            and not re.search("不|没|？|相加|求和|加起来|错误", answer)
         ):
             shown = True
     c.probes.append(

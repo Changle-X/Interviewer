@@ -76,6 +76,23 @@ class ExplorationTests(unittest.TestCase):
         c.answer("我觉得比较模型不是越小越好。")
         self.assertEqual(status(c.probes[0]), "待确认")
 
+    def test_joint_likelihood_negation_is_not_an_error(self):
+        c = local("NLL")
+        for answer in [
+            "我学数学。",
+            "比较模型越小越好。",
+            "我先固定实验条件。",
+            "我不清楚",
+            "0.8",
+            "概率相乘，不可以直接相加。",
+        ]:
+            c.answer(answer)
+            if c.awaiting_reason:
+                c.confirm(UNKNOWN)
+            generate_next(c)
+        self.assertEqual(c.probes[-1]["point"], "联合似然")
+        self.assertNotEqual(c.probes[-1]["reason"], "概念误解")
+
     def test_all_unknown_bounded_and_no_requests(self):
         with patch("requests.get") as get, patch("requests.post") as post:
             c = local()

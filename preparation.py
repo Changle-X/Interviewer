@@ -201,7 +201,10 @@ def move(step, skip=False):
         return
     profile = state.guide_answers
     field = QUESTIONS[step][0]
-    profile[field] = "" if skip else state.get("entry_" + field) or ""
+    value = state.get("entry_" + field) or ""
+    if isinstance(value, str) and not has_content(value):
+        value = ""
+    profile[field] = "" if skip else value
     if field == "role":
         profile["jd"] = state.get("entry_jd", "").strip()
     step += 1
@@ -224,10 +227,17 @@ def import_material():
         state.guide_error = str(exc)
         return
     profile = state.guide_answers
+    # 换简历时只清理上次自动提取且未经修改的值。
+    if profile.get("resume"):
+        previous = extract(profile["resume"])
+        for field, old in zip(("role", "background", "project"), previous):
+            if old and profile.get(field) == old:
+                profile.pop(field)
+                state.pop("entry_" + field, None)
     profile["resume"] = resume
     state.auto_fields = []
     for field, value in zip(("role", "background", "project"), extract(resume)):
-        if value:
+        if has_content(value):
             profile[field] = value
             state.auto_fields.append(field)
             state.pop("entry_" + field, None)
@@ -239,6 +249,9 @@ def import_material():
 def set_step(step):
     state = st.session_state
     state.auto_fields = []
+    if step == len(QUESTIONS):
+        # 从第一步明确选择全部跳过，避免旧材料进入新方案及后续请求。
+        state.guide_answers = {}
     state.guide_step = step
     state.pop("prep_plan", None)
 
