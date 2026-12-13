@@ -21,6 +21,7 @@ def reset_round(practice=True):
     state.update(
         round_id=state.get("round_id", 0) + 1,
         practice=practice,
+        section="",
         interview=None,
         interview_error="",
         attempt=0,
@@ -112,12 +113,20 @@ def navigate(key, practice):
         reset_round(practice)
 
 
+def open_library(section):
+    if not st.session_state.interview:
+        st.session_state.section = section
+
+
 def interview_home():
     interview_page.process_pending()
     current = st.session_state.interview
+    section = st.session_state.section
     with st.container(horizontal=True, vertical_alignment="center"):
         brand("简历面试")
-        if current:
+        if section:
+            st.button("返回首页", on_click=open_library, args=("",))
+        elif current:
             st.button(
                 "返回首页" if current.finished else "退出面试",
                 key="leave_interview",
@@ -126,6 +135,8 @@ def interview_home():
                 type="tertiary",
             )
         else:
+            for name in ("错题集", "知识库"):
+                st.button(name, on_click=open_library, args=(name,))
             st.button(
                 "单题练习",
                 key="open_practice",
@@ -133,7 +144,9 @@ def interview_home():
                 args=("open_practice", True),
                 help="无需简历，可离线使用",
             )
-    if current:
+    if section:
+        interview_page.library(section)
+    elif current:
         interview_page.conversation()
     else:
         interview_page.setup_form()

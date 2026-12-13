@@ -1,5 +1,6 @@
 """用虚构简历在 Streamlit 中走完整个面试，不需要真实凭据。"""
 
+from copy import deepcopy
 import json
 import unittest
 from unittest.mock import Mock, patch
@@ -21,6 +22,24 @@ QUESTIONS = [
 ANSWERS = ["我负责整理标签。", "原始标签存在重复。", "我还没有做对照实验。"]
 
 
+REPORT = {
+    "overall": "能说明职责，需补充验证依据。",
+    "turns": [
+        {
+            "score": 6,
+            "quote": answer,
+            "analysis": "还需要给出验证依据。",
+            "weakness": "验证不充分" if i == 2 else "",
+            "exercise": "如何比较两组结果？" if i == 2 else "",
+            "template": "在【场景】用【方法】验证。",
+            "topic": "",
+            "knowledge": "",
+        }
+        for i, answer in enumerate(ANSWERS)
+    ],
+}
+
+
 class InterviewTests(unittest.TestCase):
     def setUp(self):
         def stub(target, **kwargs):
@@ -35,7 +54,8 @@ class InterviewTests(unittest.TestCase):
         self.balance.return_value.status_code = 200
         self.balance.return_value.json.return_value = {"is_available": True}
         self.post = stub(
-            "requests.post", side_effect=[reply({"question": q}) for q in QUESTIONS]
+            "requests.post",
+            side_effect=[reply({"question": q}) for q in QUESTIONS] + [reply(REPORT)],
         )
         self.app = AppTest.from_file(APP).run()
         self.state = self.app.session_state
@@ -80,8 +100,14 @@ class InterviewTests(unittest.TestCase):
         self.assertEqual(len(self.app.chat_message), 6)
         self.balance.assert_called_once()
         self.assertNotIn("json", self.balance.call_args.kwargs)
-        self.assertEqual(self.post.call_count, 3)
-        for i, call in enumerate(self.post.call_args_list):
+        self.assertEqual(self.post.call_count, 4)
+        report_call = json.loads(
+            self.post.call_args.kwargs["json"]["messages"][1]["content"]
+        )
+        self.assertNotIn("resume", report_call)
+        self.assertEqual(report_call["history"][-1]["answer"], ANSWERS[-1])
+        self.assertEqual(self.app.metric[0].value, "60 / 100")
+        for i, call in enumerate(self.post.call_args_list[:3]):
             payload = json.loads(call.kwargs["json"]["messages"][1]["content"])
             self.assertEqual(payload["position"], POSITION)
             self.assertEqual(payload["resume"], RESUME)
@@ -89,7 +115,14 @@ class InterviewTests(unittest.TestCase):
         self.click("返回首页")
         self.assertIsNone(self.state["interview"])
         self.assertEqual(self.app.text_area[0].value, "")
-        self.assertEqual(self.state["requests_used"], 3)
+        self.assertEqual(self.state["requests_used"], 4)
+        self.click("错题集")
+        self.assertIn(QUESTIONS[2], [t.value for t in self.app.text])
+        self.assertEqual(len(self.state["review_cards"]), 1)
+        self.click("返回首页")
+        self.click("知识库")
+        self.assertTrue(self.app.info)
+        self.assertEqual(self.post.call_count, 4)
 
     def test_autoplay_only_once_per_question(self):
         self.start()
@@ -116,10 +149,66 @@ class InterviewTests(unittest.TestCase):
         self.assertFalse(self.app.exception)
         self.assertTrue(self.state["interview"].finished)
         self.assertFalse(self.app.chat_input)
-        self.assertEqual(self.post.call_count, 3)
+        self.assertEqual(self.post.call_count, 4)
         self.media.reset_mock()
         self.app.run()
         self.media.assert_not_called()
+
+    def test_report_retry_and_knowledge_bank(self):
+        report = deepcopy(REPORT)
+        report["turns"][2].update(
+            quote="我不知道召回率",
+            topic="召回率",
+            knowledge="实际正例中被正确找出的比例。",
+            weakness="不了解召回率",
+            exercise="检索系统遗漏正例时，召回率如何变化？",
+        )
+        self.post.side_effect = [
+            *(reply({"question": q}) for q in QUESTIONS),
+            requests.Timeout("internal"),
+            reply(report),
+        ]
+        self.start()
+        for text in ANSWERS[:2] + ["我不知道召回率"]:
+            self.answer(text)
+        self.app.run()
+        self.assertFalse(self.app.chat_input)
+        self.assertEqual(self.post.call_count, 4)
+        self.assertFalse(self.state["interview"].report)
+        self.click("重试评分")
+        self.app.run()
+        self.assertEqual(self.post.call_count, 5)
+        self.assertEqual(len(self.state["review_cards"]), 1)
+        self.assertNotIn("quote", self.state["review_cards"][0])
+        self.click("返回首页")
+        self.click("知识库")
+        self.assertIn("召回率", [t.value for t in self.app.text])
+        self.assertIn("实际正例中被正确找出的比例。", [t.value for t in self.app.text])
+        self.assertEqual(self.post.call_count, 5)
+
+    def test_invalid_report_not_saved(self):
+        for bad in (
+            {"score": True},
+            {"score": 11},
+            {"quote": ANSWERS[0]},
+            {"exercise": ""},
+            {"knowledge": "缺少知识点名称"},
+        ):
+            report = deepcopy(REPORT)
+            report["turns"][2].update(bad)
+            self.post.side_effect = [reply(report)]
+            import deepseek_api
+
+            history = [{"question": q, "answer": a} for q, a in zip(QUESTIONS, ANSWERS)]
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                deepseek_api.interview_report(POSITION, history)
+
+    def test_three_calls_not_enough_for_scoring(self):
+        self.state["requests_used"] = 3
+        self.start()
+        self.assertTrue(self.app.get("dialog"))
+        self.balance.assert_not_called()
+        self.post.assert_not_called()
 
     def test_empty_form(self):
         self.start(" ")

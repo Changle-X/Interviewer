@@ -3,7 +3,7 @@
 import streamlit as st
 
 import deepseek_api as api
-from interview_session import Interview, MAX_POSITION, ROUNDS, ask_next
+from interview_session import Interview, MAX_POSITION, ROUNDS, generate_next
 from interviewer import MAX_ANSWER
 from voice_input import voice_input
 from resume_input import MAX_RESUME, MAX_UPLOAD_BYTES, parse_resume
@@ -53,7 +53,7 @@ def answer(round_id, index, text=None):
         state.interview_error = str(exc)
         return
     state.interview_error = ""
-    state.pending = not current.finished
+    state.pending = True
 
 
 def retry(round_id, attempt):
@@ -64,7 +64,7 @@ def retry(round_id, attempt):
         and attempt == state.attempt
         and current
         and not current.question
-        and not current.finished
+        and current.report is None
     ):
         state.attempt += 1
         state.pending = True
@@ -87,11 +87,13 @@ def process_pending():
     state.interview_error = ""
     try:
         with st.spinner(
-            "正在核对额度并准备问题…"
+            "正在生成评分报告…"
+            if current.finished
+            else "正在核对额度并准备问题…"
             if not current.history
             else "面试官正在准备下一题…"
         ):
-            ask_next(current, state, retry=is_retry)
+            generate_next(current, state, retry=is_retry)
         return
     except api.QuotaError as exc:
         state.interview_error = str(exc)
@@ -99,7 +101,11 @@ def process_pending():
     except api.ServiceError as exc:
         state.interview_error = str(exc)
     except Exception:
-        state.interview_error = "未能生成有效问题，请稍后再试。"
+        state.interview_error = (
+            "评分报告未通过校验，请重试。"
+            if current.finished
+            else "未能生成有效问题，请稍后再试。"
+        )
     if not current.history:
         # 首题未成功时仍显示原表单，后续提问失败则保留已提交的问答。
         state.interview = None
@@ -110,7 +116,9 @@ def setup_form():
     number = state.round_id
     remaining = api.SESSION_LIMIT - state.get("requests_used", 0)
     st.title("准备一场模拟面试", anchor=False)
-    st.write("AI 面试官会结合你的岗位和简历连续提问。回答完第三题，面试自动结束。")
+    st.write(
+        "适合初次或较少参加面试的理工科本科生。先介绍项目分工，再深入技术取舍与验证方法，最后查看评分和专项练习。"
+    )
     with st.form(f"setup_{number}", enter_to_submit=False):
         st.text_input(
             "意向岗位",
@@ -129,12 +137,12 @@ def setup_form():
             "或上传 Word 简历（.docx，最多 2 MiB）", type=["docx"], key=f"word_{number}"
         )
         st.caption(
-            "请先去掉姓名、联系方式等隐私信息。开始后将自动朗读问题，浏览器可能使用在线语音服务。岗位、简历正文和前两轮问答将发送给 DeepSeek，可能产生费用。"
+            "请先去掉姓名、联系方式等隐私信息。开始后将自动朗读问题，浏览器可能使用在线语音服务。岗位、简历正文和三轮问答将发送给 DeepSeek，可能产生费用。"
         )
         if state.interview_error:
             st.error(state.interview_error)
         with st.container(horizontal=True, vertical_alignment="center"):
-            st.caption(f"全程 3 题 · 本会话剩余 {remaining} 次提问")
+            st.caption(f"3 道题 + 1 份报告 · 本会话剩余 {remaining} 次生成")
             st.form_submit_button(
                 "开始面试",
                 type="primary",
@@ -150,9 +158,20 @@ def conversation():
     count = len(current.history)
     if current.finished:
         st.title("面试已结束", anchor=False)
-        st.success("已完成 3 轮问答。你可以在下方回看对话，返回首页后会清空本场记录。")
+        if current.report:
+            show_report(current.report)
+        else:
+            st.warning(state.interview_error or "尚未生成评分报告。")
+            st.button(
+                "重试评分",
+                key=f"score_{state.round_id}_{state.attempt}",
+                on_click=retry,
+                args=(state.round_id, state.attempt),
+            )
+        st.subheader("对话回看", anchor=False)
     else:
         st.subheader(f"第 {count + 1} 题 / 共 {ROUNDS} 题", anchor=False)
+        st.caption(STAGES[count])
         st.progress((count + 1) / ROUNDS)
     st.text(f"意向岗位 · {current.position}")
     with st.container(key="conversation"):
@@ -191,3 +210,65 @@ def conversation():
                 on_click=retry,
                 args=(state.round_id, state.attempt),
             )
+
+
+STAGES = ("项目与个人贡献", "专业原理与技术取舍", "验证方法与结论边界")
+
+
+def show_report(report):
+    rows = report["turns"]
+    total = round(sum(row["score"] for row in rows) * 100 / (10 * len(rows)))
+    st.metric("面试练习评分", f"{total} / 100")
+    st.text(report["overall"])
+    st.caption(
+        "三题等权，仅供练习参考。错题和知识点已收录到本会话的首页，返回首页后仍可复习。"
+    )
+    for i, row in enumerate(rows):
+        with st.container(border=True):
+            st.markdown(f"**{STAGES[i]}　{row['score']} / 10**")
+            st.caption(f"第 {i + 1} 题回答摘录")
+            st.text(row["quote"])
+            st.text(row["analysis"])
+            if row["weakness"]:
+                st.markdown("**薄弱点**")
+                st.text(row["weakness"])
+                st.markdown("**专项练习**")
+                st.text(row["exercise"])
+            st.markdown("**回答模板**")
+            st.text(row["template"])
+
+
+def library(section):
+    st.title(section, anchor=False)
+    st.caption("仅展示本次浏览器会话内的复习材料。新会话不会保留这些内容。")
+    cards = st.session_state.get("review_cards", [])
+    knowledge = section == "知识库"
+    items = [(i, c) for i, c in enumerate(cards) if not knowledge or c["topic"]]
+    if not items:
+        st.info(
+            "暂无待复习的知识点。明确不会或答错的概念会收录在这里。"
+            if knowledge
+            else "暂无错题。面试后，报告中有明确薄弱点的题目会收录在这里。"
+        )
+    for i, card in reversed(items):
+        with st.container(border=True):
+            if knowledge:
+                st.text(card["topic"])
+                st.text(card["knowledge"])
+                st.caption("关联面试题")
+                st.text(card["question"])
+            else:
+                st.caption("面试原题")
+                st.text(card["question"])
+                st.caption("薄弱点")
+                st.text(card["weakness"])
+                st.markdown("**再练一次**")
+                st.text(card["exercise"])
+                st.text_area(
+                    "练习草稿",
+                    key=f"exercise_{i}",
+                    max_chars=MAX_ANSWER,
+                    placeholder="先尝试独立回答，离开本页后草稿清空。",
+                )
+                with st.expander("查看回答模板"):
+                    st.text(card["template"])
