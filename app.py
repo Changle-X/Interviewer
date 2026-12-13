@@ -3,6 +3,7 @@
 import streamlit as st
 
 import deepseek_api as api
+import demo_limits
 import interviewer
 
 
@@ -68,6 +69,9 @@ def online_result(stage):
     try:
         if used >= api.SESSION_LIMIT:
             raise api.ServiceError("本次会话的联网次数已用完。")
+        notice = demo_limits.reserve()
+        if notice:
+            raise api.ServiceError(notice)
         state.requests_used = used + 1
         if stage == "initial":
             return api.follow_up(state.first_answer)
@@ -119,6 +123,10 @@ def answer_form(stage, available):
         st.subheader(f"你的{label}", anchor=False)
         if initial:
             st.write("像面试时一样，用自己的话讲一遍。提交后，面试官会追问一次。")
+            if demo_limits.PUBLIC:
+                st.caption(
+                    "公开演示 · 请使用虚构或脱敏的项目经历，不要填写姓名和联系方式。"
+                )
         else:
             st.write(
                 "结合追问，重新完整回答原题。把项目背景、你的操作和判断依据串起来。"
@@ -143,9 +151,14 @@ def answer_form(stage, available):
                     key=f"draft_{round_id}_online",
                     help="不勾选时，仅在本地处理。",
                 )
+                billing = (
+                    "共享额度有限，超限可继续自评。"
+                    if demo_limits.PUBLIC
+                    else "可能产生费用。"
+                )
                 st.caption(
-                    f"勾选后，两次提交会分别发送初答和两版回答给 DeepSeek，"
-                    f"可能产生费用。请先脱敏。本会话剩余 {remaining} 次请求。"
+                    f"勾选后，两次提交会分别发送初答和两版回答给 DeepSeek。"
+                    f"{billing}请先脱敏。本会话剩余 {remaining} 次请求。"
                 )
             else:
                 st.caption("本会话剩余请求不足一轮，仍可离线练习。")
@@ -155,7 +168,11 @@ def answer_form(stage, available):
             elif initial and available:
                 st.caption("默认离线，最多 600 字")
             else:
-                st.caption("离线练习 · 回答仅保留在当前会话中")
+                st.caption(
+                    "规则练习 · 回答仅在服务器当前会话中处理"
+                    if demo_limits.PUBLIC
+                    else "离线练习 · 回答仅保留在当前会话中"
+                )
             st.form_submit_button(
                 f"提交{label}",
                 type="primary",
