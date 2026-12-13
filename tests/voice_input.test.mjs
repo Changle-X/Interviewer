@@ -79,6 +79,20 @@ test("仅连续两次跑题打断，保留草稿且不自动提交", async t => 
   close();
 });
 
+test("训练建议仅随提交传递，不在录音中打断", async t => {
+  t.mock.timers.enable({apis:["Date","setInterval","setTimeout"]});
+  const {elements:e,speech,events,render,close}=setup({monitor:true});
+  await e["#mic"].onclick();
+  speech().onresult({results:[[{transcript:"这是一段虚构的具体回答，用来验证当前题的提问策略。".repeat(2)}]]});
+  t.mock.timers.tick(10000);
+  render({seq:1,turn:"2_1",status:"probe"});
+  assert.ok(!speech().aborted);
+  await e["#mic"].onclick();
+  e["#send"].onclick();
+  assert.equal(events.at(-1)[1].strategy,"probe");
+  close();
+});
+
 test("沉默本地判断，停止后忽略迟到的监督", async t => {
   t.mock.timers.enable({apis:["Date","setInterval","setTimeout"]});
   const {elements:e,speech,events,render,close} = setup({monitor:true});

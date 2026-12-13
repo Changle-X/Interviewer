@@ -18,6 +18,7 @@ from interview_session import (
 from interviewer import MAX_ANSWER, has_content
 from voice_input import voice_input, request_devices, dictation
 from coaching import hint
+from training import ROUTES, DIMENSIONS, UNTESTED, targeted_question
 from resume_input import MAX_RESUME, MAX_UPLOAD_BYTES, parse_resume
 
 
@@ -76,7 +77,19 @@ def answer(round_id, index, text=None):
         state.interview_error = str(exc)
         return
     state.interview_error = ""
-    state.pending = "question"
+    state.pending = False if current.awaiting_reason else "question"
+
+
+def choose_reason(round_id, n, reason):
+    state = st.session_state
+    current = state.interview
+    if (
+        state.round_id == round_id
+        and current
+        and len(current.history) == n
+        and current.confirm(reason)
+    ):
+        state.pending = "question"
 
 
 def retry(round_id, attempt, brief=False):
@@ -151,6 +164,9 @@ def process_pending():
                 build_report(current, state, brief=pending == "brief")
             else:
                 generate_next(current, retry=is_retry)
+                if current.deadline and not current.history:
+                    state.pop("prep_material", None)
+                    state.pop("prep_profile", None)
         return
     except api.QuotaError as exc:
         state.interview_error = str(exc)
@@ -271,6 +287,47 @@ def conversation():
     current.expire()
     if current.finished:
         st.title("面试已结束", anchor=False)
+        if current.target is not None:
+            card = state.review_cards[current.target]
+            index = current.target_index
+            target = (
+                current.history[index]
+                if index is not None and index < len(current.history)
+                else None
+            )
+            if target:
+                st.text("本次复查 · " + card["weakness"])
+                if st.button(
+                    "检查本次专项回答",
+                    disabled=current.checked,
+                    help="向 DeepSeek 发送薄弱点、原题、本次作答及上场复盘中对应的原回答，消耗一次请求。",
+                ):
+                    try:
+                        previous = state.get("saved_report")
+                        source = (
+                            next(
+                                (
+                                    turn["answer"]
+                                    for turn in previous.history
+                                    if turn["question"] == card["question"]
+                                ),
+                                None,
+                            )
+                            if previous
+                            else None
+                        )
+                        evaluate(card, target["answer"], target["question"], source)
+                        current.checked = True
+                        st.rerun()
+                    except (ValueError, api.ServiceError):
+                        st.warning("未获得可核对的反馈，可以重试。")
+                if current.checked:
+                    result = card["assessment"]
+                    st.text(
+                        ("本次有改善 · " if result["improved"] else "仍需练习 · ")
+                        + result["feedback"]
+                    )
+                    st.text(result["quote"])
         if current.history:
             st.download_button(
                 "下载完整面试记录",
@@ -304,7 +361,7 @@ def conversation():
                     "本场回答已保留，无需重新作答。可下载记录，或在当前会话稍后重试。"
                 )
             st.caption(
-                "将岗位和已完成的问答发送给 DeepSeek，生成学习建议并更新错题集和知识库。消耗一次模型请求。"
+                "将岗位、已确认的困难和已完成的问答发送给 DeepSeek，生成学习建议并更新错题集和知识库。消耗一次模型请求。"
             )
             if len(current.history) > 32:
                 st.caption("本场对话较长，将从全部问答中均匀抽取 32 轮复盘。")
@@ -345,10 +402,27 @@ def conversation():
             return
         if state.interview_error:
             st.error(state.interview_error)
+        if current.awaiting_reason:
+            st.subheader("刚才卡在哪里？", anchor=False)
+            st.caption("选择会用于追问和复盘。还没想清楚时可选「暂不确定」。")
+            with st.container(horizontal=True):
+                for reason in ROUTES:
+                    st.button(
+                        reason,
+                        key=f"reason_{state.round_id}_{count}_{reason}",
+                        on_click=choose_reason,
+                        args=(state.round_id, count, reason),
+                    )
+            return
         if current.question:
             if current.coach:
                 with st.expander("教练提示 · 卡住时再看"):
-                    st.text(hint(current.question, current.position, opening=not count))
+                    if count in current.reasons:
+                        st.text(ROUTES[current.reasons[count]].practice)
+                    else:
+                        st.text(
+                            hint(current.question, current.position, opening=not count)
+                        )
             if current.fallback:
                 st.caption(
                     "本题使用本地备用追问，已保留面试进度。下一次提交将再次尝试联网。"
@@ -388,7 +462,117 @@ def conversation():
             )
 
 
+def launch_target(i, round_id):
+    state = st.session_state
+    if state.round_id != round_id or (state.interview and not state.interview.finished):
+        return
+    card = state.review_cards[i]
+    previous = state.interview
+    if previous:
+        state.saved_report = previous
+    state.round_id += 1
+    state.section = ""
+    state.attempt = 0
+    state.leaving = False
+    state.interview_error = ""
+    text_mode = previous.text_mode if previous else state.get(f"target_text_{i}", False)
+    monitor = (
+        previous.monitor
+        if previous
+        else state.get(f"target_monitor_{i}", True) and not text_mode
+    )
+    state.supervisor = Supervisor() if monitor else None
+    state.interview = Interview(
+        card.get("position", "岗位专项练习"),
+        "只根据本场自我介绍与练习目标追问，不预设项目经验。",
+        target=i,
+        target_question=targeted_question(card),
+        focus=card["weakness"],
+        level="基础",
+        coach=True,
+        days=previous.days if previous else 7,
+        minutes=10,
+        text_mode=text_mode,
+        monitor=monitor,
+    )
+    state.pending = "question"
+
+
+def target_button(i):
+    state = st.session_state
+    if not state.interview:
+        st.checkbox("文字专项面试", key=f"target_text_{i}")
+        st.checkbox(
+            "语音双模型监督",
+            key=f"target_monitor_{i}",
+            value=True,
+            help="语音模式会将未提交的转写片段发给 DeepSeek。",
+        )
+    st.button(
+        "针对性模拟面试 · 10 分钟",
+        key=f"target_{i}_{state.round_id}",
+        on_click=launch_target,
+        args=(i, state.round_id),
+        help="按当前输入方式开场，再重新考察这个薄弱点。联网追问可能计费。",
+    )
+
+
 def show_report(report):
+    st.subheader("值得保留的做法", anchor=False)
+    if not report["strengths"]:
+        st.caption("目前没有足够的原话支持具体优势判断。")
+    for dim, r in report["strengths"].items():
+        st.text(f"第 {r['turn']} 题 · {dim} · {r['analysis']}")
+        st.text(r["quote"])
+    st.subheader("最值得改进的问题", anchor=False)
+    if not report["priorities"]:
+        st.caption("目前没有证据充分的专项问题，建议继续考察下方未覆盖的能力。")
+    for rank, issue in enumerate(report["priorities"]):
+        r = issue["row"]
+        i = r["card_index"]
+        card = st.session_state.review_cards[i]
+        with st.container(border=True):
+            st.markdown(f"**P{rank} · 第 {r['turn']} 题**")
+            st.text(r["weakness"])
+            st.caption(issue["why"])
+            st.text(r["quote"])
+            if r["analysis"]:
+                st.text(r["analysis"])
+            st.markdown("**下一步怎么练**")
+            st.text("原题 · " + card["question"])
+            with st.expander("查看知识讲解与回答思路"):
+                if card["knowledge"]:
+                    st.text(card["knowledge"])
+                st.text(card["template"] or hint(card["question"], card["position"]))
+            if st.toggle(
+                "重新回答原题或尝试变式题",
+                key=f"open_training_{st.session_state.round_id}_{i}",
+            ):
+                exercise_form(
+                    i,
+                    card,
+                    baseline=st.session_state.interview.history[r["turn"] - 1][
+                        "answer"
+                    ],
+                )
+            target_button(i)
+    with st.expander("六维能力诊断 · 查看作答依据"):
+        for dim in DIMENSIONS:
+            st.markdown(f"**{dim}**")
+            good = report["strengths"].get(dim)
+            if good:
+                st.text(f"第 {good['turn']} 题 · {good['analysis']}")
+                st.text(good["quote"])
+            for row in report["evidence"][dim]:
+                st.text(f"第 {row['turn']} 题 · 待练习 · {row['weakness']}")
+                st.text(row["quote"])
+            if not good and not report["evidence"][dim]:
+                st.caption(UNTESTED)
+    with st.expander("完整逐题复盘"):
+        detailed_report(report)
+
+
+def detailed_report(report):
     st.subheader("面试复盘", anchor=False)
     st.text(report["overall"])
     st.caption("可在首页的错题集和知识库中查看本会话收录的练习材料。")
@@ -412,6 +596,15 @@ def show_report(report):
                 st.text(row["knowledge"])
 
 
+def evaluate(card, draft, task, baseline=None):
+    prior = card.get("assessment", {})
+    material = dict(
+        card, exercise=task, baseline=baseline, previous_feedback=prior.get("feedback")
+    )
+    result = check_exercise(material, draft)
+    card["assessment"] = dict(result, task=task)
+
+
 def request_assessment(i, attempt):
     card = st.session_state.review_cards[i]
     if card.get("attempt", 0) == attempt:
@@ -419,9 +612,19 @@ def request_assessment(i, attempt):
         card["pending"] = True
 
 
-def exercise_form(i, card):
+def exercise_form(i, card, baseline=None):
     # 卡片只保留当前会话内最近一次检查的结果。控件变化不会请求模型。
     attempt = card.get("attempt", 0)
+    mode = st.radio(
+        "练习方式",
+        ["尝试变式题", "重新回答原题"] if card["exercise"] else ["重新回答原题"],
+        horizontal=True,
+        key=f"practice_mode_{i}",
+    )
+    task = card["exercise"] if mode == "尝试变式题" else card["question"]
+    st.text(task)
+    if card.get("cause"):
+        st.caption(ROUTES[card["cause"]].training)
     with st.container():
         dictation(f"retry_{i}", {f"exercise_{i}": ("练习草稿", MAX_ANSWER)})
         draft = st.text_area(
@@ -431,7 +634,7 @@ def exercise_form(i, card):
             placeholder="先独立回答。离开本页会清空草稿。",
         )
         st.caption(
-            "点击检查后会将原题、薄弱点、变式题和新回答发送给 DeepSeek，消耗一次请求。"
+            "点击检查会发送原题、练习、薄弱点及新回答，复盘页同时发送本题原回答，由 DeepSeek 对比。消耗一次请求。"
         )
         st.button(
             "检查我的回答",
@@ -442,7 +645,7 @@ def exercise_form(i, card):
     if card.pop("pending", False):
         try:
             with st.spinner("正在核对薄弱点…"):
-                card["assessment"] = check_exercise(card, draft)
+                evaluate(card, draft, task, baseline)
         except (ValueError, api.ServiceError) as exc:
             st.error(
                 str(exc)
@@ -455,9 +658,15 @@ def exercise_form(i, card):
     if result:
         st.caption("上次检查结果 · 仅针对当次回答")
         if result["improved"]:
-            st.success("已改善 · 本次练习已掌握")
+            st.success("本次回答有改善 · 建议换个场景再验证")
         else:
             st.info("仍需练习 · 补充依据后可再次检查")
+        st.text("原薄弱点 · " + card["weakness"])
+        if baseline:
+            st.caption("上场原回答")
+            st.text(baseline)
+        st.text("本次练习 · " + result["task"])
+        st.caption("本次回答摘录")
         st.text(result["quote"])
         st.text(result["feedback"])
 
@@ -491,8 +700,8 @@ def library(section):
                 st.caption("薄弱点")
                 st.text(card["weakness"])
                 st.markdown("**再练一次**")
-                st.text(card["exercise"])
                 exercise_form(i, card)
+                target_button(i)
                 if card["template"]:
                     with st.expander("查看回答模板"):
                         st.text(card["template"])

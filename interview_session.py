@@ -7,6 +7,16 @@ from time import monotonic
 import deepseek_api as api
 import demo_limits
 from interviewer import require_answer
+from training import (
+    apply_reasons,
+    blocked,
+    diagnose,
+    strategy,
+    ROUTES,
+    UNKNOWN,
+    DIMENSIONS,
+    UNTESTED,
+)
 from review_support import backup_question, brief_report, metric_rows
 
 DURATION = 30 * 60
@@ -27,6 +37,29 @@ class Interview:
     failures: list[str] = field(default_factory=list)
     coach: bool = False
     monitor: bool = False
+    minutes: int = DURATION // 60
+    days: int = 7
+    level: str = "标准"
+    focus: str = ""
+    reasons: dict = field(default_factory=dict)
+    signals: dict = field(default_factory=dict)
+    target: int | None = None
+    target_question: str = ""
+    awaiting_reason: bool = False
+    checked: bool = False
+    target_index: int | None = None
+
+    def confirm(self, reason):
+        if (
+            self.expire()
+            or self.finished
+            or not self.awaiting_reason
+            or reason not in ROUTES
+        ):
+            return False
+        self.reasons[len(self.history)] = reason
+        self.awaiting_reason = False
+        return True
 
     @property
     def can_review(self) -> bool:
@@ -57,6 +90,9 @@ class Interview:
         return max(0, ceil(self.deadline - monotonic()))
 
     def finish(self):
+        if self.awaiting_reason:
+            self.reasons[len(self.history)] = UNKNOWN
+            self.awaiting_reason = False
         self.finished = True
         self.question = ""
         self.resume = ""
@@ -74,13 +110,14 @@ class Interview:
         require_answer(text)
         self.fallback = False
         self.history.append({"question": self.question, "answer": text})
+        self.awaiting_reason = blocked(text)
         self.question = ""
 
 
 def generate_next(interview: Interview, *, retry: bool = False) -> None:
     """仅在开场和重试时查询余额。开场固定，不消耗模型生成额度。"""
     interview.expire()
-    if interview.finished or interview.question:
+    if interview.finished or interview.question or interview.awaiting_reason:
         return
     if interview.deadline is None or retry:
         notice = demo_limits.check_capacity(1)
@@ -89,7 +126,15 @@ def generate_next(interview: Interview, *, retry: bool = False) -> None:
         api.check_balance()
     if interview.deadline is None:
         interview.question = api.OPENING
-        interview.deadline = monotonic() + DURATION
+        interview.deadline = monotonic() + interview.minutes * 60
+        return
+    if (
+        interview.target_question
+        and interview.target_index is None
+        and len(interview.history) >= 1
+    ):
+        interview.target_index = len(interview.history)
+        interview.question = interview.target_question
         return
     for attempt in range(2):
         if interview.expire():
@@ -105,6 +150,7 @@ def generate_next(interview: Interview, *, retry: bool = False) -> None:
                 interview.position,
                 list(interview.history),
                 coach=interview.coach,
+                training=strategy(interview),
             )
         except (api.FormatError, api.QuestionFormatError):
             interview.failures.append("追问格式")
@@ -147,6 +193,20 @@ def report_markdown(interview: Interview) -> str:
 
     block("岗位", interview.position)
     block("总体反馈", report["overall"])
+    for dim in DIMENSIONS:
+        items = report.get("evidence", {}).get(dim, [])
+        good = report.get("strengths", {}).get(dim)
+        notes = [f"第 {r['turn']} 题 · {r['quote']} · {r['weakness']}" for r in items]
+        if good:
+            notes.insert(
+                0, f"第 {good['turn']} 题 · {good['quote']} · {good['analysis']}"
+            )
+        block(dim, "\n".join(notes) or UNTESTED)
+    for i, item in enumerate(report.get("priorities", [])):
+        block(
+            f"P{i} · 第 {item['row']['turn']} 题",
+            item["row"]["weakness"] + " · " + item["why"],
+        )
     for row in report["turns"]:
         lines.extend(["", f"## 第 {row['turn']} 题"])
         block("面试原题", interview.history[row["turn"] - 1]["question"])
@@ -179,7 +239,9 @@ def build_report(interview: Interview, state, *, brief=False) -> None:
         notice = demo_limits.reserve()
         if notice:
             raise api.QuotaError(notice)
-        report = api.interview_report(interview.position, interview.history)
+        report = api.interview_report(
+            interview.position, interview.history, reasons=interview.reasons
+        )
         report["turns"].extend(metric_rows(interview.history))
     if interview.report:
         # 重试时不丢掉已核对的题目。
@@ -189,18 +251,36 @@ def build_report(interview: Interview, state, *, brief=False) -> None:
             for r in interview.report["turns"]
             if (r["turn"], r["topic"]) not in covered
         )
+    apply_reasons(interview, report)
     cards = state.setdefault("review_cards", [])
     for row in report["turns"]:
-        if not (row["exercise"] or row["topic"]):
+        if not (
+            row["exercise"]
+            or row["topic"]
+            or row["weakness"]
+            and "partial" not in report
+        ):
             continue
         question = interview.history[row["turn"] - 1]["question"]
         card = {
             "question": question,
+            "position": interview.position,
+            "cause": row.get("cause", ""),
             **{
                 k: row[k]
                 for k in ("weakness", "exercise", "template", "topic", "knowledge")
             },
         }
-        if not any(all(old[k] == v for k, v in card.items()) for old in cards):
+        index = next(
+            (
+                i
+                for i, old in enumerate(cards)
+                if all(old.get(k) == v for k, v in card.items())
+            ),
+            len(cards),
+        )
+        if index == len(cards):
             cards.append(card)
+        row["card_index"] = index
+    diagnose(interview, report)
     interview.report = report

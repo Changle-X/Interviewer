@@ -5,6 +5,7 @@ from pathlib import Path
 import streamlit as st
 
 from interviewer import MAX_ANSWER
+from training import SIGNALS
 
 _media = st.components.v2.component(
     "interview_media",
@@ -134,6 +135,9 @@ def voice_input(round_id: int, index: int, question: str, current) -> str | None
     if isinstance(event, dict) and event.get("turn") == turn:
         text = event.get("text")
         if isinstance(text, str):
+            signal = event.get("strategy")
+            if supervisor and isinstance(signal, str) and signal in SIGNALS:
+                current.signals[index + 1] = signal
             return text
     if supervisor and supervisor.accept(
         result.get("observe"), turn, question, current.remaining

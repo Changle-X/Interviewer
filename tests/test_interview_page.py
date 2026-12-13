@@ -200,6 +200,70 @@ class InterviewTests(unittest.TestCase):
         self.assertTrue(self.media.call_args.kwargs["data"]["autoplay"])
         self.assertEqual(self.post.call_count, 1)
 
+    def test_plan_launch_and_clarification(self):
+        self.click("新手引导")
+        self.app.text_area[2].input(
+            "求职意向：算法实习生\n大三 专业：数学\n科研项目：图书分类"
+        )
+        self.app.text_area[1].input("熟悉分类指标")
+        self.app.number_input[0].set_value(1)
+        self.click("生成准备指南")
+        self.post.assert_not_called()
+        self.click("按照推荐方案开始训练")
+        current = self.state["interview"]
+        self.assertEqual(current.position, "算法实习生")
+        self.assertEqual(current.remaining, 600)
+        self.assertTrue(current.coach)
+        self.assertIn("分类指标", current.focus)
+        self.answer(ANSWERS[0])
+        self.answer("不知道")
+        self.app.run()
+        self.assertTrue(current.awaiting_reason)
+        self.assertEqual(self.post.call_count, 1)
+        self.click("理解但说不清")
+        self.app.run()
+        self.assertEqual(self.post.call_count, 2)
+        data = json.loads(self.post.call_args.kwargs["json"]["messages"][1]["content"])
+        self.assertIn("举一个", data["training"]["策略"])
+        self.assertEqual(current.reasons, {2: "理解但说不清"})
+        self.post.side_effect = [reply(REPORT)]
+        self.click("结束面试")
+        self.click("生成本场面试复盘")
+        self.assertTrue(current.report["priorities"])
+        self.assertFalse(self.state["review_cards"][0]["topic"])
+
+    def test_report_to_retest(self):
+        self.start()
+        for answer in ANSWERS:
+            self.answer(answer)
+        self.click("结束面试")
+        self.click("生成本场面试复盘")
+        self.app.toggle[0].set_value(True).run()
+        self.app.radio[0].set_value("重新回答原题").run()
+        draft = "固定其他条件，对比两组重复率。"
+        check = reply(
+            {"improved": True, "quote": draft, "feedback": "补充了对照条件。"}
+        )
+        self.post.side_effect = [check, reply({"question": QUESTIONS[0]}), check]
+        self.app.text_area[0].input(draft)
+        self.click("检查我的回答")
+        data = json.loads(self.post.call_args.kwargs["json"]["messages"][1]["content"])
+        self.assertEqual(data["baseline"], ANSWERS[-1])
+        self.assertEqual(data["exercise"], QUESTIONS[1])
+        self.click("针对性模拟面试 · 10 分钟")
+        self.answer(ANSWERS[0])
+        self.assertEqual(
+            self.state["interview"].question, REPORT["turns"][-1]["exercise"]
+        )
+        self.answer(draft)
+        self.click("结束面试")
+        self.click("检查本次专项回答")
+        self.app.run()
+        self.assertTrue(self.state["interview"].checked)
+        self.assertEqual(self.post.call_count, 7)
+        self.click("返回上场复盘")
+        self.assertTrue(self.state["interview"].report)
+
     def test_preparation_and_library(self):
         self.click("新手引导")
         self.app.text_input[0].input("算法实习生")

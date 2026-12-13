@@ -20,11 +20,21 @@ def reset_round(practice=True):
             ("draft_", "check_", "position_", "resume_", "word_", "reply_")
         ):
             del state[key]
+    for key in (
+        "prep_material",
+        "prep_profile",
+        "prep_plan",
+        "prep_cards",
+        "prep_jd_snapshot",
+        "prep_active",
+    ):
+        state.pop(key, None)
     state.update(
         round_id=state.get("round_id", 0) + 1,
         practice=practice,
         section="",
         interview=None,
+        saved_report=None,
         interview_error="",
         attempt=0,
         pending=False,
@@ -152,6 +162,13 @@ def interview_home():
                 args=("open_practice", True),
                 help="无需简历，可离线使用",
             )
+    if st.session_state.get("saved_report") and (not current or current.finished):
+        if st.button("返回上场复盘"):
+            st.session_state.interview = st.session_state.pop("saved_report")
+            st.session_state.interview_error = ""
+            st.session_state.round_id += 1
+            st.session_state.leaving = False
+            st.rerun()
     if section == "新手引导":
         preparation.guide()
     elif section:

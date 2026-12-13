@@ -43,7 +43,7 @@ export default function mount({ parentElement, data, setTriggerValue }) {
   }
   let interval, began, lastWord, checked, pending, consumed = 0, spoken = "";
   let seq = 0, breaks = 0, cooldown = 0, disabled = false, strikes = 0;
-  let durationWarned = false, disposal;
+  let durationWarned = false, disposal, strategy;
   const prompts = {
     silence: ["还需要时间思考吗？准备好后请继续。", "可以先说一个具体场景。你当时遇到了什么问题？"],
     long: ["请简要总结你的回答。", "试着用一句话总结结论和依据。"],
@@ -54,6 +54,7 @@ export default function mount({ parentElement, data, setTriggerValue }) {
 
   function interrupt(kind) {
     if (!recognition || mic.disabled || sent || breaks >= 2 || Date.now() < cooldown) return;
+    strategy = kind;
     breaks++;
     cooldown = Date.now() + 20000;
     const message = prompts[kind][data.coach ? 1 : 0];
@@ -74,6 +75,7 @@ export default function mount({ parentElement, data, setTriggerValue }) {
     const age = Date.now() - pending.at;
     pending = null;
     if (!recognition || mic.disabled || age >= 10000 || sent) return;
+    if (["probe","simplify","switch"].includes(reply.status)) strategy = reply.status;
     if (reply.status === "limit") {
       disabled = true;
       hint.textContent = "本场实时分析已暂停，仍可继续作答。";
@@ -348,6 +350,7 @@ export default function mount({ parentElement, data, setTriggerValue }) {
   draft.oninput = update;
   discard.onclick = () => {
     hint.textContent = "";
+    strategy = undefined;
     draft.value = "";
     editor.hidden = true;
     status.textContent = "";
@@ -359,6 +362,7 @@ export default function mount({ parentElement, data, setTriggerValue }) {
     release();
     mic.disabled = camera.disabled = true;
     const event = {turn:data.turn, text:draft.value};
+    if (data.monitor && strategy) event.strategy = strategy;
     if (data.dictate) event.target = target.selectedIndex > 0 ? target.selectedIndex : 0;
     setTriggerValue("submit", event);
   };
