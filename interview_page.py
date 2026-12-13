@@ -3,7 +3,7 @@
 import streamlit as st
 
 import deepseek_api as api
-from interview_session import Interview, MAX_POSITION, ROUNDS, generate_next
+from interview_session import Interview, MAX_POSITION, build_report, generate_next
 from interviewer import MAX_ANSWER
 from voice_input import voice_input
 from resume_input import MAX_RESUME, MAX_UPLOAD_BYTES, parse_resume
@@ -34,7 +34,7 @@ def start(round_id, attempt):
         state.interview_error = str(exc)
         return
     state.interview = Interview(position, resume)
-    state.pending = True
+    state.pending = "question"
 
 
 def answer(round_id, index, text=None):
@@ -47,13 +47,16 @@ def answer(round_id, index, text=None):
         or index != len(current.history)
     ):
         return
+    if current.expire():
+        state.interview_error = ""
+        return
     try:
         current.answer(state[f"reply_{round_id}_{index}"] if text is None else text)
     except ValueError as exc:
         state.interview_error = str(exc)
         return
     state.interview_error = ""
-    state.pending = True
+    state.pending = "question"
 
 
 def retry(round_id, attempt):
@@ -67,7 +70,27 @@ def retry(round_id, attempt):
         and current.report is None
     ):
         state.attempt += 1
-        state.pending = True
+        state.pending = "review" if current.finished else "question"
+
+
+def end_interview(round_id):
+    state = st.session_state
+    if state.get("end_interview") and state.round_id == round_id and state.interview:
+        state.interview.finish()
+        state.pending = False
+        state.interview_error = ""
+
+
+@st.fragment(run_every=1.0)
+def countdown(round_id):
+    current = st.session_state.interview
+    if not current or st.session_state.round_id != round_id or current.finished:
+        return
+    remaining = current.remaining
+    if remaining == 0:
+        st.rerun()
+    minutes, seconds = divmod(remaining, 60)
+    st.subheader(f"剩余时间 {minutes:02d}:{seconds:02d}", anchor=False)
 
 
 @st.dialog("面试额度不足")
@@ -80,20 +103,29 @@ def quota_dialog(message):
 
 def process_pending():
     state = st.session_state
-    if not state.pop("pending", False):
-        return
+    pending = state.pop("pending", False)
     current = state.interview
+    if not current:
+        return
+    if current.expire():
+        state.interview_error = ""
+        return
+    if pending != ("review" if current.finished else "question"):
+        return
     is_retry = bool(state.interview_error)
     state.interview_error = ""
     try:
         with st.spinner(
-            "正在生成评分报告…"
+            "正在生成复盘…"
             if current.finished
             else "正在核对额度并准备问题…"
             if not current.history
             else "面试官正在准备下一题…"
         ):
-            generate_next(current, state, retry=is_retry)
+            if current.finished:
+                build_report(current, state)
+            else:
+                generate_next(current, retry=is_retry)
         return
     except api.QuotaError as exc:
         state.interview_error = str(exc)
@@ -102,7 +134,7 @@ def process_pending():
         state.interview_error = str(exc)
     except Exception:
         state.interview_error = (
-            "评分报告未通过校验，请重试。"
+            "复盘未通过校验，请重试。"
             if current.finished
             else "未能生成有效问题，请稍后再试。"
         )
@@ -114,10 +146,9 @@ def process_pending():
 def setup_form():
     state = st.session_state
     number = state.round_id
-    remaining = api.SESSION_LIMIT - state.get("requests_used", 0)
     st.title("准备一场模拟面试", anchor=False)
     st.write(
-        "适合初次或较少参加面试的理工科本科生。先介绍项目分工，再深入技术取舍与验证方法，最后查看评分和专项练习。"
+        "先简单介绍自己，面试官会根据你的岗位、简历和回答继续追问。30 分钟内不限题数，你也可以提前结束。"
     )
     with st.form(f"setup_{number}", enter_to_submit=False):
         st.text_input(
@@ -137,12 +168,12 @@ def setup_form():
             "或上传 Word 简历（.docx，最多 2 MiB）", type=["docx"], key=f"word_{number}"
         )
         st.caption(
-            "请先去掉姓名、联系方式等隐私信息。开始后将自动朗读问题，浏览器可能使用在线语音服务。岗位、简历正文和三轮问答将发送给 DeepSeek，可能产生费用。"
+            "请先去掉姓名、联系方式等隐私信息。开始后将自动朗读问题，浏览器可能使用在线语音服务。后续追问会将岗位、简历正文和相关问答发送给 DeepSeek，按实际调用计费。"
         )
         if state.interview_error:
             st.error(state.interview_error)
         with st.container(horizontal=True, vertical_alignment="center"):
-            st.caption(f"3 道题 + 1 份报告 · 本会话剩余 {remaining} 次生成")
+            st.caption("30 分钟 · 默认语音回答")
             st.form_submit_button(
                 "开始面试",
                 type="primary",
@@ -156,23 +187,30 @@ def conversation():
     state = st.session_state
     current = state.interview
     count = len(current.history)
+    current.expire()
     if current.finished:
         st.title("面试已结束", anchor=False)
         if current.report:
             show_report(current.report)
-        else:
-            st.warning(state.interview_error or "尚未生成评分报告。")
+        elif current.history:
+            if state.interview_error:
+                st.warning(state.interview_error)
+            st.caption(
+                "将岗位和已完成的问答发送给 DeepSeek，生成学习建议并更新错题集和知识库。消耗一次模型请求。"
+            )
+            if len(current.history) > 32:
+                st.caption("本场对话较长，将从全部问答中均匀抽取 32 轮复盘。")
             st.button(
-                "重试评分",
-                key=f"score_{state.round_id}_{state.attempt}",
+                "重试复盘" if state.interview_error else "生成复盘",
+                key=f"review_{state.round_id}_{state.attempt}",
                 on_click=retry,
                 args=(state.round_id, state.attempt),
             )
+        else:
+            st.info("本场尚未提交回答。")
         st.subheader("对话回看", anchor=False)
     else:
-        st.subheader(f"第 {count + 1} 题 / 共 {ROUNDS} 题", anchor=False)
-        st.caption(STAGES[count])
-        st.progress((count + 1) / ROUNDS)
+        countdown(state.round_id)
     st.text(f"意向岗位 · {current.position}")
     with st.container(key="conversation"):
         for turn in current.history:
@@ -212,21 +250,13 @@ def conversation():
             )
 
 
-STAGES = ("项目与个人贡献", "专业原理与技术取舍", "验证方法与结论边界")
-
-
 def show_report(report):
-    rows = report["turns"]
-    total = round(sum(row["score"] for row in rows) * 100 / (10 * len(rows)))
-    st.metric("面试练习评分", f"{total} / 100")
+    st.subheader("面试复盘", anchor=False)
     st.text(report["overall"])
-    st.caption(
-        "三题等权，仅供练习参考。错题和知识点已收录到本会话的首页，返回首页后仍可复习。"
-    )
-    for i, row in enumerate(rows):
+    st.caption("可在首页的错题集和知识库中查看本会话收录的练习材料。")
+    for row in report["turns"]:
         with st.container(border=True):
-            st.markdown(f"**{STAGES[i]}　{row['score']} / 10**")
-            st.caption(f"第 {i + 1} 题回答摘录")
+            st.caption(f"第 {row['turn']} 题回答摘录")
             st.text(row["quote"])
             st.text(row["analysis"])
             if row["weakness"]:
@@ -248,7 +278,7 @@ def library(section):
         st.info(
             "暂无待复习的知识点。明确不会或答错的概念会收录在这里。"
             if knowledge
-            else "暂无错题。面试后，报告中有明确薄弱点的题目会收录在这里。"
+            else "暂无错题。面试后，复盘中有明确薄弱点的题目会收录在这里。"
         )
     for i, card in reversed(items):
         with st.container(border=True):

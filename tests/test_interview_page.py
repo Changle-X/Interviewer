@@ -26,7 +26,7 @@ REPORT = {
     "overall": "能说明职责，需补充验证依据。",
     "turns": [
         {
-            "score": 6,
+            "turn": i + 1,
             "quote": answer,
             "analysis": "还需要给出验证依据。",
             "weakness": "验证不充分" if i == 2 else "",
@@ -47,6 +47,7 @@ class InterviewTests(unittest.TestCase):
             self.addCleanup(mock.stop)
             return mock.start()
 
+        self.clock = stub("interview_session.monotonic", return_value=100.0)
         stub("deepseek_api.configured_key", return_value="dummy")
         # AppTest 没有浏览器组件注册表，模拟组件的确认发送事件。
         self.media = stub("voice_input._media", return_value={})
@@ -79,22 +80,29 @@ class InterviewTests(unittest.TestCase):
         self.assertFalse(self.app.exception)
         return chat
 
-    def test_three_turns_then_read_only(self):
+    def test_fixed_opening_and_manual_finish(self):
         start = self.start()
         start.click().run()
-        self.assertEqual(self.post.call_count, 1)
+        self.post.assert_not_called()
         self.assertEqual(len(self.app.chat_message), 1)
         self.answer("　 ")
         self.assertTrue(self.app.error)
         for i, text in enumerate(ANSWERS):
             self.assertEqual(
-                self.media.call_args.kwargs["data"]["question"], QUESTIONS[i]
+                self.media.call_args.kwargs["data"]["question"],
+                (["请先简单介绍一下自己。"] + QUESTIONS)[i],
             )
             item = self.answer(text)
             item.set_value(text).run()
             self.app.run()
             self.assertEqual(len(self.state["interview"].history), i + 1)
+        self.assertFalse(self.state["interview"].finished)
+        self.assertEqual(self.state["interview"].question, QUESTIONS[2])
+        self.click("结束面试")
         self.assertTrue(self.state["interview"].finished)
+        self.assertEqual(self.post.call_count, 3)
+        self.click("生成复盘")
+        self.app.run()
         self.assertFalse(self.state["interview"].resume)
         self.assertFalse(self.app.chat_input)
         self.assertEqual(len(self.app.chat_message), 6)
@@ -106,18 +114,20 @@ class InterviewTests(unittest.TestCase):
         )
         self.assertNotIn("resume", report_call)
         self.assertEqual(report_call["history"][-1]["answer"], ANSWERS[-1])
-        self.assertEqual(self.app.metric[0].value, "60 / 100")
+        self.assertFalse(self.app.metric)
+        self.assertTrue(self.state["interview"].report)
         for i, call in enumerate(self.post.call_args_list[:3]):
             payload = json.loads(call.kwargs["json"]["messages"][1]["content"])
             self.assertEqual(payload["position"], POSITION)
             self.assertEqual(payload["resume"], RESUME)
-            self.assertEqual([t["answer"] for t in payload["history"]], ANSWERS[:i])
+            self.assertEqual(
+                [t["answer"] for t in payload["history"]], ANSWERS[: i + 1]
+            )
         self.click("返回首页")
         self.assertIsNone(self.state["interview"])
         self.assertEqual(self.app.text_area[0].value, "")
-        self.assertEqual(self.state["requests_used"], 4)
         self.click("错题集")
-        self.assertIn(QUESTIONS[2], [t.value for t in self.app.text])
+        self.assertIn(QUESTIONS[1], [t.value for t in self.app.text])
         self.assertEqual(len(self.state["review_cards"]), 1)
         self.click("返回首页")
         self.click("知识库")
@@ -132,7 +142,7 @@ class InterviewTests(unittest.TestCase):
         self.assertFalse(self.media.call_args.kwargs["data"]["autoplay"])
         self.answer(ANSWERS[0])
         self.assertTrue(self.media.call_args.kwargs["data"]["autoplay"])
-        self.assertEqual(self.post.call_count, 2)
+        self.assertEqual(self.post.call_count, 1)
 
     def test_spoken_answers_share_turns_with_keyboard(self):
         self.start()
@@ -140,14 +150,20 @@ class InterviewTests(unittest.TestCase):
         self.app.run()
         self.assertFalse(self.app.exception)
         self.app.run()  # 上一道题的迟到事件
-        self.assertEqual(self.post.call_count, 2)
+        self.assertEqual(self.post.call_count, 1)
         self.assertEqual(self.state["interview"].history[0]["answer"], ANSWERS[0])
         self.media.return_value = {}
         self.answer(ANSWERS[1])
         self.media.return_value = {"submit": {"turn": "1_2", "text": ANSWERS[2]}}
         self.app.run()
         self.assertFalse(self.app.exception)
+        self.assertFalse(self.state["interview"].finished)
+        self.assertEqual(self.state["interview"].question, QUESTIONS[2])
+        self.click("结束面试")
         self.assertTrue(self.state["interview"].finished)
+        self.assertEqual(self.post.call_count, 3)
+        self.click("生成复盘")
+        self.app.run()
         self.assertFalse(self.app.chat_input)
         self.assertEqual(self.post.call_count, 4)
         self.media.reset_mock()
@@ -172,10 +188,12 @@ class InterviewTests(unittest.TestCase):
         for text in ANSWERS[:2] + ["我不知道召回率"]:
             self.answer(text)
         self.app.run()
+        self.click("结束面试")
+        self.click("生成复盘")
         self.assertFalse(self.app.chat_input)
         self.assertEqual(self.post.call_count, 4)
         self.assertFalse(self.state["interview"].report)
-        self.click("重试评分")
+        self.click("重试复盘")
         self.app.run()
         self.assertEqual(self.post.call_count, 5)
         self.assertEqual(len(self.state["review_cards"]), 1)
@@ -188,7 +206,9 @@ class InterviewTests(unittest.TestCase):
 
     def test_invalid_report_not_saved(self):
         for bad in (
-            {"score": True},
+            {"turn": True},
+            {"turn": 2},
+            {"turn": 8},
             {"score": 11},
             {"quote": ANSWERS[0]},
             {"exercise": ""},
@@ -203,12 +223,47 @@ class InterviewTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 deepseek_api.interview_report(POSITION, history)
 
-    def test_three_calls_not_enough_for_scoring(self):
-        self.state["requests_used"] = 3
+    def test_unlimited_turns_and_auto_end(self):
+        self.post.side_effect = [
+            reply({"question": f"你会怎样验证{topic}？"})
+            for topic in "甲乙丙丁戊己庚辛"
+        ]
         self.start()
-        self.assertTrue(self.app.get("dialog"))
-        self.balance.assert_not_called()
+        self.assertIn("30:00", self.app.subheader[0].value)
+        for index in range(8):
+            self.clock.return_value += 60
+            self.answer("我计划做对照。")
+        self.assertEqual(len(self.state["interview"].history), 8)
+        self.clock.return_value = 1899.1
+        self.app.run()
+        self.assertIn("00:01", self.app.subheader[0].value)
+        self.clock.return_value = 1900
+        self.app.run()
+        self.assertTrue(self.state["interview"].finished)
+        self.assertFalse(self.app.chat_input)
+        self.assertEqual(self.post.call_count, 8)
+        self.assertFalse(self.app.metric)
+
+    def test_late_submission_is_ignored(self):
+        self.start()
+        self.clock.return_value = 1900
+        self.answer("迟到的虚构回答")
+        self.assertTrue(self.state["interview"].finished)
+        self.assertFalse(self.state["interview"].history)
         self.post.assert_not_called()
+
+    def test_slow_response_is_discarded(self):
+        def delayed(*args, **kwargs):
+            self.clock.return_value = 2000
+            return reply({"question": QUESTIONS[0]})
+
+        self.post.side_effect = delayed
+        self.start()
+        self.answer(ANSWERS[0])
+        self.assertTrue(self.state["interview"].finished)
+        self.assertFalse(self.state["interview"].question)
+        self.assertFalse(self.app.chat_input)
+        self.assertEqual(len(self.state["interview"].history), 1)
 
     def test_empty_form(self):
         self.start(" ")
@@ -229,13 +284,6 @@ class InterviewTests(unittest.TestCase):
         self.balance.assert_called_once()
         self.post.assert_not_called()
 
-    def test_no_local_capacity(self):
-        self.state["requests_used"] = 4
-        self.start()
-        self.assertTrue(self.app.get("dialog"))
-        self.balance.assert_not_called()
-        self.post.assert_not_called()
-
     def test_no_shared_capacity(self):
         with patch("demo_limits.check_capacity", return_value="共享额度不足"):
             self.start()
@@ -251,26 +299,25 @@ class InterviewTests(unittest.TestCase):
 
     def test_retry_never_resubmits_answer(self):
         self.post.side_effect = [
-            reply({"question": QUESTIONS[0]}),
             requests.Timeout("private"),
             reply({"question": QUESTIONS[1]}),
         ]
         self.start()
         self.answer(ANSWERS[0])
         self.app.run()
-        self.assertEqual(self.post.call_count, 2)
+        self.assertEqual(self.post.call_count, 1)
         self.assertNotIn("private", self.app.error[0].value)
         self.assertFalse(self.app.chat_input)
         self.click("重试提问")
-        self.assertEqual(self.post.call_count, 3)
+        self.assertEqual(self.post.call_count, 2)
         self.assertEqual(len(self.state["interview"].history), 1)
         self.assertEqual(len(self.app.chat_input), 1)
-        self.click("退出面试")
+        self.click("结束面试")
+        self.click("返回首页")
         self.assertIsNone(self.state["interview"])
 
     def test_midway_balance_failure(self):
         self.post.side_effect = [
-            reply({"question": QUESTIONS[0]}),
             Mock(status_code=402),
         ]
         self.start()

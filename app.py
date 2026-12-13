@@ -126,9 +126,16 @@ def interview_home():
         brand("简历面试")
         if section:
             st.button("返回首页", on_click=open_library, args=("",))
+        elif current and not current.finished:
+            st.button(
+                "结束面试",
+                key="end_interview",
+                on_click=interview_page.end_interview,
+                args=(st.session_state.round_id,),
+            )
         elif current:
             st.button(
-                "返回首页" if current.finished else "退出面试",
+                "返回首页",
                 key="leave_interview",
                 on_click=navigate,
                 args=("leave_interview", False),
