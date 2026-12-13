@@ -4,6 +4,7 @@
 !.env.example
 .streamlit/secrets.toml
 secrets.toml
+secret.toml
 *.pem
 *.key
 
