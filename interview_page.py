@@ -1,5 +1,6 @@
 """简历面试页面。仅在用户明确提交或重试时排入一次提问。"""
 
+from contextlib import nullcontext
 import streamlit as st
 
 import deepseek_api as api
@@ -11,6 +12,7 @@ from interview_session import (
     generate_next,
     report_markdown,
     check_exercise,
+    transcript,
 )
 from interviewer import MAX_ANSWER, has_content
 from voice_input import voice_input
@@ -41,7 +43,9 @@ def start(round_id, attempt):
     except ValueError as exc:
         state.interview_error = str(exc)
         return
-    state.interview = Interview(position, resume)
+    state.interview = Interview(
+        position, resume, text_mode=state.get(f"mode_{round_id}") == "文字面试"
+    )
     state.pending = "question"
 
 
@@ -67,7 +71,7 @@ def answer(round_id, index, text=None):
     state.pending = "question"
 
 
-def retry(round_id, attempt):
+def retry(round_id, attempt, brief=False):
     state = st.session_state
     current = state.interview
     if (
@@ -75,10 +79,12 @@ def retry(round_id, attempt):
         and attempt == state.attempt
         and current
         and not current.question
-        and current.report is None
+        and (not current.finished or current.can_review)
     ):
         state.attempt += 1
-        state.pending = "review" if current.finished else "question"
+        state.pending = (
+            "brief" if brief else "review" if current.finished else "question"
+        )
 
 
 def end_interview(round_id):
@@ -118,7 +124,7 @@ def process_pending():
     if current.expire():
         state.interview_error = ""
         return
-    if pending != ("review" if current.finished else "question"):
+    if pending not in (("review", "brief") if current.finished else ("question",)):
         return
     is_retry = bool(state.interview_error)
     state.interview_error = ""
@@ -131,18 +137,23 @@ def process_pending():
             else "面试官正在准备下一题…"
         ):
             if current.finished:
-                build_report(current, state)
+                build_report(current, state, brief=pending == "brief")
             else:
                 generate_next(current, retry=is_retry)
         return
     except api.QuotaError as exc:
         state.interview_error = str(exc)
         quota_dialog(state.interview_error)
+    except api.FormatError as exc:
+        current.failures.append("复盘格式或内容")
+        state.interview_error = str(exc)
     except api.ServiceError as exc:
+        if current.finished:
+            current.failures.append("复盘服务")
         state.interview_error = str(exc)
     except Exception:
         state.interview_error = (
-            "复盘未通过校验，请重试。"
+            "无法可靠地整理本次反馈，未展示未经核对的内容。"
             if current.finished
             else "未能生成有效问题，请稍后再试。"
         )
@@ -177,6 +188,9 @@ def setup_form():
         if not state.attempt:
             return
     with st.form(f"setup_{number}", enter_to_submit=False):
+        st.radio(
+            "面试方式", ["语音面试", "文字面试"], horizontal=True, key=f"mode_{number}"
+        )
         st.text_input(
             "意向岗位",
             placeholder="例如，机器学习算法实习生",
@@ -194,12 +208,12 @@ def setup_form():
             "或上传 Word 简历（.docx，最多 2 MiB）", type=["docx"], key=f"word_{number}"
         )
         st.caption(
-            "请先去掉姓名、联系方式等隐私信息。开始后将自动朗读问题，浏览器可能使用在线语音服务。后续追问会将岗位、简历正文和相关问答发送给 DeepSeek，按实际调用计费。"
+            "请先去掉姓名、联系方式等隐私信息。语音模式会自动朗读问题，文字模式静音，浏览器可能使用在线语音服务。后续追问会将岗位、简历正文和相关问答发送给 DeepSeek，按实际调用计费。追问格式错误时最多自动重试一次，额外消耗一次请求。"
         )
         if state.interview_error:
             st.error(state.interview_error)
         with st.container(horizontal=True, vertical_alignment="center"):
-            st.caption("30 分钟 · 默认语音回答")
+            st.caption("30 分钟 · 语音或文字回答")
             st.form_submit_button(
                 "开始面试",
                 type="primary",
@@ -217,7 +231,20 @@ def conversation():
     current.expire()
     if current.finished:
         st.title("面试已结束", anchor=False)
+        if current.history:
+            st.download_button(
+                "下载完整面试记录",
+                transcript(current),
+                file_name="interview.txt",
+                mime="text/plain",
+                on_click="ignore",
+            )
         if current.report:
+            if current.report.get("partial"):
+                st.warning(
+                    "已保留可信部分。以下内容未能完整核对，已略过相关字段或题目："
+                    + current.report["partial"]
+                )
             markdown = report_markdown(current)
             st.download_button(
                 "下载复盘 Markdown",
@@ -230,22 +257,34 @@ def conversation():
                 st.caption("使用代码框右上角的复制按钮。")
                 st.code(markdown, language=None)
             show_report(current.report)
-        elif current.history:
+        if current.can_review:
             if state.interview_error:
                 st.warning(state.interview_error)
+                st.info(
+                    "本场回答已保留，无需重新作答。可下载记录，或在当前会话稍后重试。"
+                )
             st.caption(
                 "将岗位和已完成的问答发送给 DeepSeek，生成学习建议并更新错题集和知识库。消耗一次模型请求。"
             )
             if len(current.history) > 32:
                 st.caption("本场对话较长，将从全部问答中均匀抽取 32 轮复盘。")
             st.button(
-                "重试复盘" if state.interview_error else "生成本场面试复盘",
+                "重试复盘"
+                if state.interview_error or current.report
+                else "生成本场面试复盘",
                 type="primary",
                 key=f"review_{state.round_id}_{state.attempt}",
                 on_click=retry,
                 args=(state.round_id, state.attempt),
             )
-        else:
+            if state.interview_error and not (current.report or {}).get("brief"):
+                st.button(
+                    "生成简版复盘（本地免费）",
+                    key=f"brief_{state.round_id}_{state.attempt}",
+                    on_click=retry,
+                    args=(state.round_id, state.attempt, True),
+                )
+        elif not current.history:
             st.info("本场尚未提交回答。")
 
     else:
@@ -267,16 +306,24 @@ def conversation():
         if state.interview_error:
             st.error(state.interview_error)
         if current.question:
+            if current.fallback:
+                st.caption(
+                    "本题使用本地备用追问，已保留面试进度。下一次提交将再次尝试联网。"
+                )
             with st.chat_message("assistant"):
-                spoken = voice_input(state.round_id, count, current.question)
-            st.caption(
-                "默认语音回答，点击麦克风按钮开始，停止后可编辑并发送。"
-                "摄像头仅本人可见，浏览器可能使用在线语音服务。"
-            )
+                if current.text_mode:
+                    st.text(current.question)
+                    spoken = None
+                else:
+                    spoken = voice_input(state.round_id, count, current.question)
+            if not current.text_mode:
+                st.caption(
+                    "点击麦克风开始，停止后可编辑并发送。摄像头仅本人可见，浏览器可能使用在线语音服务。"
+                )
             if spoken is not None:
                 answer(state.round_id, count, spoken)
                 st.rerun()
-            with st.expander("改用文字回答"):
+            with nullcontext() if current.text_mode else st.expander("改用文字回答"):
                 st.chat_input(
                     "输入你的回答，按 Enter 发送",
                     max_chars=MAX_ANSWER,
@@ -286,6 +333,12 @@ def conversation():
                 )
         else:
             st.caption("回答已保留。重试只会请求下一题。")
+            if st.button("改用本地备用追问"):
+                current.use_backup()
+                if current.question:
+                    state.interview_error = ""
+                    st.rerun()
+                st.info("暂无其他备用题，请稍后重试或结束面试。")
             st.button(
                 "重试提问",
                 key=f"retry_{state.round_id}_{state.attempt}",
@@ -302,14 +355,17 @@ def show_report(report):
         with st.container(border=True):
             st.caption(f"第 {row['turn']} 题回答摘录")
             st.text(row["quote"])
-            st.text(row["analysis"])
+            if row["analysis"]:
+                st.text(row["analysis"])
             if row["weakness"]:
                 st.markdown("**薄弱点**")
                 st.text(row["weakness"])
+            if row["exercise"]:
                 st.markdown("**专项练习**")
                 st.text(row["exercise"])
-            st.markdown("**回答模板**")
-            st.text(row["template"])
+            if row["template"]:
+                st.markdown("**回答模板**")
+                st.text(row["template"])
             if row["topic"]:
                 st.text(row["topic"])
                 st.text(row["knowledge"])
@@ -369,7 +425,11 @@ def library(section):
     st.caption("仅展示本次浏览器会话内的复习材料。新会话不会保留这些内容。")
     cards = st.session_state.get("review_cards", [])
     knowledge = section == "知识库"
-    items = [(i, c) for i, c in enumerate(cards) if not knowledge or c["topic"]]
+    items = [
+        (i, c) for i, c in enumerate(cards) if c["topic" if knowledge else "exercise"]
+    ]
+    if knowledge:
+        items = list({c["topic"].strip().casefold(): (i, c) for i, c in items}.values())
     if not items:
         st.info(
             "暂无待复习的知识点。明确不会或答错的概念会收录在这里。"
@@ -391,5 +451,6 @@ def library(section):
                 st.markdown("**再练一次**")
                 st.text(card["exercise"])
                 exercise_form(i, card)
-                with st.expander("查看回答模板"):
-                    st.text(card["template"])
+                if card["template"]:
+                    with st.expander("查看回答模板"):
+                        st.text(card["template"])

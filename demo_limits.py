@@ -7,7 +7,7 @@ from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
-DEADLINE = datetime.fromisoformat("2026-12-14T00:00:00+08:00").timestamp()
+DEADLINE = datetime.fromisoformat("2026-12-28T00:00:00+08:00").timestamp()
 TOTAL = 120
 PER_MINUTE = 12
 PUBLIC = os.environ.get("INTERVIEWER_PUBLIC_DEMO") == "1"

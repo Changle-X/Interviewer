@@ -38,8 +38,13 @@ def check_numbers(text: str, source: str):
         raise ValueError("回复包含原文没有的数字。")
 
 
-def check_output(text: str, source: str, *, question=False):
-    check_numbers(text, source)
+def check_output(text: str, source: str, *, question=False, educational=False):
+    # 新例题可以有自己的数字，但不能把新数字写成候选人业绩。
+    if not educational or re.search(
+        r"你|本人|候选人|团队|我们|项目|业绩|提升了|达到|上线|实际取得|(?:准确率|性能|效率|效果)(?:为|是|达|有|提高|提升|下降)?\s*\d",
+        text,
+    ):
+        check_numbers(text, source)
     # 复盘只描述表达和证据缺口。成果只在逐字引文中呈现。
     if not question and _ASSERTION.search(text):
         raise ValueError("复盘含未经核实的成果陈述。")

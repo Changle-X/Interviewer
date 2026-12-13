@@ -81,6 +81,8 @@ class InterviewTests(unittest.TestCase):
         return chat
 
     def test_fixed_opening_and_manual_finish(self):
+        # 保存模式快照，模拟表单卸载后迟到的事件。
+        self.app.radio[0].set_value("语音面试")
         start = self.start()
         start.click().run()
         self.post.assert_not_called()
@@ -251,7 +253,7 @@ class InterviewTests(unittest.TestCase):
         self.assertIn("实际正例中被正确找出的比例。", [t.value for t in self.app.text])
         self.assertEqual(self.post.call_count, 5)
 
-    def test_invalid_report_not_saved(self):
+    def test_only_valid_report_parts_saved(self):
         for bad in (
             {"turn": True},
             {"turn": 2},
@@ -267,8 +269,43 @@ class InterviewTests(unittest.TestCase):
             import deepseek_api
 
             history = [{"question": q, "answer": a} for q, a in zip(QUESTIONS, ANSWERS)]
-            with self.subTest(bad=bad), self.assertRaises(ValueError):
-                deepseek_api.interview_report(POSITION, history)
+            with self.subTest(bad=bad):
+                result = deepseek_api.interview_report(POSITION, history)
+                self.assertIn("partial", result)
+                self.assertEqual(result["turns"][:2], REPORT["turns"][:2])
+                if "exercise" in bad or "knowledge" in bad:
+                    self.assertFalse(result["turns"][2][next(iter(bad))])
+                else:
+                    self.assertEqual(len(result["turns"]), 2)
+
+    def test_text_mode_and_free_recovery(self):
+        self.app.radio[0].set_value("文字面试")
+        self.start()
+        self.media.assert_not_called()
+        self.assertIn("请先简单介绍一下自己。", [t.value for t in self.app.text])
+        self.post.side_effect = [
+            reply({"question": QUESTIONS[0]}),
+            reply({}),
+            reply(REPORT),
+        ]
+        self.answer(
+            "召回率的分母是预测为垃圾的数量，精确率的分母是实际垃圾数量。抓到80条，漏掉20条，误报40条。F1怎么算我不知道。"
+        )
+        self.click("结束面试")
+        self.click("生成本场面试复盘")
+        self.assertTrue(self.app.warning)
+        self.assertTrue(self.app.get("download_button"))
+        self.click("生成简版复盘（本地免费）")
+        self.app.run()
+        self.assertEqual(self.post.call_count, 2)
+        self.assertIn("72.73%", self.app.code[0].value)
+        self.assertEqual(len(self.state["review_cards"]), 2)
+        self.click("重试复盘")
+        self.assertTrue(self.state["interview"].report["brief"])
+        self.assertEqual(self.post.call_count, 3)
+        self.click("返回首页")
+        self.click("知识库")
+        self.assertIn("F1 Score", [t.value for t in self.app.text])
 
     def test_unlimited_turns_and_auto_end(self):
         self.post.side_effect = [

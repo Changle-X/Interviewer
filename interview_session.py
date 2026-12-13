@@ -7,6 +7,7 @@ from time import monotonic
 import deepseek_api as api
 import demo_limits
 from interviewer import require_answer
+from review_support import backup_question, brief_report, metric_rows
 
 DURATION = 30 * 60
 MAX_POSITION = 80
@@ -21,6 +22,31 @@ class Interview:
     deadline: float | None = None
     finished: bool = False
     report: dict | None = None
+    text_mode: bool = False
+    fallback: bool = False
+    failures: list[str] = field(default_factory=list)
+
+    @property
+    def can_review(self) -> bool:
+        return (
+            self.finished
+            and bool(self.history)
+            and (
+                not self.report
+                or bool(self.report.get("partial"))
+                or bool(self.report.get("brief"))
+            )
+        )
+
+    def use_backup(self):
+        if (
+            not self.expire()
+            and not self.finished
+            and self.history
+            and not self.question
+        ):
+            self.question = backup_question(self.history)
+            self.fallback = bool(self.question)
 
     @property
     def remaining(self) -> int:
@@ -44,6 +70,7 @@ class Interview:
         if self.finished or not self.question:
             raise ValueError("当前没有待回答的问题。")
         require_answer(text)
+        self.fallback = False
         self.history.append({"question": self.question, "answer": text})
         self.question = ""
 
@@ -62,19 +89,35 @@ def generate_next(interview: Interview, *, retry: bool = False) -> None:
         interview.question = api.OPENING
         interview.deadline = monotonic() + DURATION
         return
-    if interview.expire():
+    for attempt in range(2):
+        if interview.expire():
+            return
+        notice = demo_limits.reserve()
+        if notice:
+            raise api.QuotaError(notice)
+        if interview.expire():
+            return
+        try:
+            question = api.interview_question(
+                interview.resume, interview.position, list(interview.history)
+            )
+        except (api.FormatError, api.QuestionFormatError):
+            interview.failures.append("追问格式")
+            if not attempt:
+                continue
+        except ValueError:
+            interview.failures.append("追问内容")
+        except api.ServiceError:
+            interview.failures.append("追问服务")
+            raise
+        else:
+            if not interview.expire():
+                interview.question = question
+            return
+        interview.use_backup()
+        if not interview.question and not interview.finished:
+            raise api.ServiceError("未获得可靠的新问题，已保留作答，可稍后重试。")
         return
-    notice = demo_limits.reserve()
-    if notice:
-        raise api.QuotaError(notice)
-    if interview.expire():
-        return
-    question = api.interview_question(
-        interview.resume, interview.position, list(interview.history)
-    )
-    # 在途请求无法撤回。到期的回复不再显示或朗读。
-    if not interview.expire():
-        interview.question = question
 
 
 def check_exercise(card: dict, answer: str) -> dict:
@@ -115,29 +158,44 @@ def report_markdown(interview: Interview) -> str:
     return "\n".join(lines) + "\n"
 
 
-def build_report(interview: Interview, state) -> None:
-    if not interview.finished or not interview.history or interview.report is not None:
+def transcript(interview):
+    lines = [f"意向岗位 · {interview.position}"]
+    for n, turn in enumerate(interview.history, 1):
+        lines.extend(["", f"第 {n} 题", turn["question"], "回答", turn["answer"]])
+    return "\n".join(lines)
+
+
+def build_report(interview: Interview, state, *, brief=False) -> None:
+    if not interview.can_review:
         return
-    notice = demo_limits.reserve()
-    if notice:
-        raise api.QuotaError(notice)
-    report = api.interview_report(interview.position, interview.history)
+    if brief:
+        report = brief_report(interview.history)
+    else:
+        notice = demo_limits.reserve()
+        if notice:
+            raise api.QuotaError(notice)
+        report = api.interview_report(interview.position, interview.history)
+        report["turns"].extend(metric_rows(interview.history))
+    if interview.report:
+        # 重试时不丢掉已核对的题目。
+        covered = {(r["turn"], r["topic"]) for r in report["turns"]}
+        report["turns"].extend(
+            r
+            for r in interview.report["turns"]
+            if (r["turn"], r["topic"]) not in covered
+        )
     cards = state.setdefault("review_cards", [])
     for row in report["turns"]:
-        if row["weakness"]:
-            cards.append(
-                {
-                    "question": interview.history[row["turn"] - 1]["question"],
-                    **{
-                        key: row[key]
-                        for key in (
-                            "weakness",
-                            "exercise",
-                            "template",
-                            "topic",
-                            "knowledge",
-                        )
-                    },
-                }
-            )
+        if not (row["exercise"] or row["topic"]):
+            continue
+        question = interview.history[row["turn"] - 1]["question"]
+        card = {
+            "question": question,
+            **{
+                k: row[k]
+                for k in ("weakness", "exercise", "template", "topic", "knowledge")
+            },
+        }
+        if not any(all(old[k] == v for k, v in card.items()) for old in cards):
+            cards.append(card)
     interview.report = report

@@ -132,7 +132,16 @@ class AttributionTests(unittest.TestCase):
                 finished=True,
             )
             state = {}
-            with self.subTest(claim=claim), self.assertRaises(ValueError):
-                build_report(interview, state)
-            self.assertNotIn("review_cards", state)
-            self.assertIsNone(interview.report)
+            with self.subTest(claim=claim):
+                if field == "quote":
+                    with self.assertRaises(api.FormatError):
+                        build_report(interview, state)
+                    self.assertNotIn("review_cards", state)
+                    self.assertIsNone(interview.report)
+                else:
+                    build_report(interview, state)
+                    self.assertIn("partial", interview.report)
+                    self.assertNotIn(claim, str(interview.report))
+                    self.assertNotIn(claim, str(state))
+                    if field in ("weakness", "exercise"):
+                        self.assertFalse(state["review_cards"])

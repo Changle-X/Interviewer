@@ -1,10 +1,29 @@
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
 import demo_limits as limits
+
+
+class PublicDeadlineTests(unittest.TestCase):
+    def test_beijing_midnight(self):
+        cutoff = datetime.fromisoformat("2026-12-27T16:00:00+00:00").timestamp()
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.object(limits, "DATABASE", Path(folder) / "test.sqlite"),
+            patch.object(limits, "PUBLIC", True),
+            patch("demo_limits.time.time") as clock,
+        ):
+            clock.return_value = cutoff - 1
+            self.assertTrue(limits.online_open())
+            self.assertEqual(limits.reserve(), "")
+            clock.return_value = cutoff
+            self.assertFalse(limits.online_open())
+            self.assertIn("已结束", limits.check_capacity(1))
+            self.assertIn("已结束", limits.reserve())
 
 
 class DemoLimitTests(unittest.TestCase):
