@@ -129,7 +129,7 @@ def setup_form():
             "或上传 Word 简历（.docx，最多 2 MiB）", type=["docx"], key=f"word_{number}"
         )
         st.caption(
-            "请先去掉姓名、联系方式等隐私信息。点击开始后，岗位、简历正文和前两轮问答将发送给 DeepSeek，可能产生费用。"
+            "请先去掉姓名、联系方式等隐私信息。开始后将自动朗读问题，浏览器可能使用在线语音服务。岗位、简历正文和前两轮问答将发送给 DeepSeek，可能产生费用。"
         )
         if state.interview_error:
             st.error(state.interview_error)
@@ -163,27 +163,26 @@ def conversation():
                 st.text(turn["answer"])
         if current.finished:
             return
-        if current.question:
-            with st.chat_message("assistant"):
-                st.text(current.question)
         if state.interview_error:
             st.error(state.interview_error)
         if current.question:
+            with st.chat_message("assistant"):
+                spoken = voice_input(state.round_id, count, current.question)
             st.caption(
-                "摄像头仅供本人预览。浏览器可能将音频发送给语音识别服务。"
-                "停止后可编辑草稿，点击发送才提交文字。"
+                "默认语音回答，点击麦克风按钮开始，停止后可编辑并发送。"
+                "摄像头仅本人可见，浏览器可能使用在线语音服务。"
             )
-            spoken = voice_input(state.round_id, count)
             if spoken is not None:
                 answer(state.round_id, count, spoken)
                 st.rerun()
-            st.chat_input(
-                "输入你的回答，按 Enter 发送",
-                max_chars=MAX_ANSWER,
-                key=f"reply_{state.round_id}_{count}",
-                on_submit=answer,
-                args=(state.round_id, count),
-            )
+            with st.expander("改用文字回答"):
+                st.chat_input(
+                    "输入你的回答，按 Enter 发送",
+                    max_chars=MAX_ANSWER,
+                    key=f"reply_{state.round_id}_{count}",
+                    on_submit=answer,
+                    args=(state.round_id, count),
+                )
         else:
             st.caption("回答已保留。重试只会请求下一题。")
             st.button(

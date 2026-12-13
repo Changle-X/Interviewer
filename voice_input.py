@@ -10,6 +10,13 @@ _media = st.components.v2.component(
     "interview_media",
     js=Path(__file__).with_name("voice_input.mjs").read_text(encoding="utf-8"),
     html="""
+    <div id="question"></div>
+    <div class="controls">
+      <button id="play" type="button">朗读问题</button>
+      <button id="skip" type="button">直接看全文</button>
+      <small id="playStatus" role="status"></small>
+    </div>
+    <hr>
     <div class="controls">
       <button id="mic" type="button">开始语音输入</button>
       <button id="camera" type="button">开启摄像头</button>
@@ -27,6 +34,9 @@ _media = st.components.v2.component(
     </div>
     """,
     css="""
+    #question {font-size:1.12rem; line-height:1.8; margin-bottom:.65rem; overflow-wrap:anywhere;}
+    #play, #skip {font-size:.84rem; padding:.32rem .65rem;}
+    hr {border:0; border-top:1px solid #d7e2de; margin:1rem 0;}
     .controls {display:flex; align-items:center; flex-wrap:wrap; gap:0.6rem;}
     button {font:inherit; font-size:.94rem; cursor:pointer; color:#106a59;
             background:white; border:1px solid #a3c9bd; border-radius:.65rem; padding:.55rem 1rem;}
@@ -43,11 +53,18 @@ _media = st.components.v2.component(
 )
 
 
-def voice_input(round_id: int, index: int) -> str | None:
+def voice_input(round_id: int, index: int, question: str) -> str | None:
     turn = f"{round_id}_{index}"
+    autoplay = st.session_state.get("last_question_turn") != turn
+    st.session_state.last_question_turn = turn
     result = _media(
         key=f"voice_{turn}",
-        data={"turn": turn, "limit": MAX_ANSWER},
+        data={
+            "turn": turn,
+            "limit": MAX_ANSWER,
+            "question": question,
+            "autoplay": autoplay,
+        },
         on_submit_change=lambda: None,
     )
     event = result.get("submit")

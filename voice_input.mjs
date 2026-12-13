@@ -8,7 +8,90 @@ export default function mount({ parentElement, data, setTriggerValue }) {
   const devices = navigator.mediaDevices;
   let recognition = null, generation = 0, sent = false, timer;
 
+  const output = find("#question"), play = find("#play"), skip = find("#skip");
+  const playStatus = find("#playStatus");
+  const synth = window.speechSynthesis;
+  const canSpeak = !!(synth && window.SpeechSynthesisUtterance);
+  const question = data.question || "";
+  const chars = Array.from(question);
+  let utterance = null, tick, watchdog, shown = 0;
+
+  function reveal(n) {
+    shown = Math.min(chars.length, Math.max(shown, n));
+    output.textContent = chars.slice(0, shown).join("");
+    skip.hidden = shown === chars.length && !utterance;
+  }
+
+  function stopReading() {
+    clearTimeout(tick);
+    clearTimeout(watchdog);
+    const active = utterance;
+    utterance = null;
+    if (active) synth.cancel();
+    reveal(chars.length);
+    play.textContent = "重新朗读";
+    playStatus.textContent = "";
+  }
+
+  // 部分语音引擎不提供词边界事件。用每秒约四个汉字的节奏补齐显示。
+  function advance() {
+    reveal(shown + 1);
+    if (shown < chars.length) {
+      const pause = /[，、；：。！？]/.test(chars[shown - 1]);
+      tick = setTimeout(advance, pause ? 410 : 235);
+    }
+  }
+
+  function readQuestion() {
+    clearTimeout(tick);
+    shown = 0;
+    advance();
+    if (!canSpeak) {
+      playStatus.textContent = "此浏览器不支持朗读，已切换为文字。";
+      return;
+    }
+    const speech = new window.SpeechSynthesisUtterance(question);
+    utterance = speech;
+    speech.lang = "zh-CN";
+    speech.rate = 1;
+    play.textContent = "停止朗读";
+    const blocked = () => {
+      if (utterance !== speech) return;
+      clearTimeout(watchdog);
+      utterance = null;
+      synth.cancel();
+      play.textContent = "朗读问题";
+      playStatus.textContent = "未能播放，请点击朗读问题或查看文字。";
+    };
+    speech.onstart = () => {
+      if (utterance !== speech) return;
+      clearTimeout(watchdog);
+      watchdog = setTimeout(stopReading, 8000 + chars.length * 550);
+    };
+    speech.onboundary = event => {
+      if (utterance !== speech || !Number.isInteger(event.charIndex)) return;
+      clearTimeout(tick);
+      reveal(Array.from(question.slice(0, event.charIndex)).length + 1);
+      if (shown < chars.length) tick = setTimeout(advance, 235);
+    };
+    speech.onend = () => {
+      if (utterance !== speech) return;
+      utterance = null;
+      stopReading();
+    };
+    speech.onerror = blocked;
+    watchdog = setTimeout(blocked, 4000);
+    try { synth.speak(speech); } catch { blocked(); }
+  }
+
+  play.disabled = !canSpeak;
+  play.onclick = () => utterance ? stopReading() : readQuestion();
+  skip.onclick = stopReading;
+  if (data.autoplay && question && !document.hidden) readQuestion();
+  else reveal(chars.length);
+
   function update() {
+    play.disabled = !canSpeak || sent || !!recognition || mic.disabled && !!Recognition && !!devices?.getUserMedia;
     const length = Array.from(draft.value).length;
     count.textContent = length + " / " + data.limit + (length > data.limit ? "，请精简" : "");
     draft.readOnly = !!recognition;
@@ -78,6 +161,8 @@ export default function mount({ parentElement, data, setTriggerValue }) {
     }
     const ticket = generation;
     mic.disabled = true;
+    stopReading();
+    play.disabled = true;
     status.textContent = "请允许浏览器使用麦克风。";
     try {
       // 只用音轨申请权限，识别服务自行管理其麦克风。
@@ -122,6 +207,7 @@ export default function mount({ parentElement, data, setTriggerValue }) {
 
   function release() {
     generation++;
+    stopReading();
     stopCamera();
     cancel("");
     mic.disabled = !Recognition || !devices?.getUserMedia;

@@ -67,7 +67,9 @@ class InterviewTests(unittest.TestCase):
         self.answer("　 ")
         self.assertTrue(self.app.error)
         for i, text in enumerate(ANSWERS):
-            self.assertEqual(self.app.chat_message[-1].text[0].value, QUESTIONS[i])
+            self.assertEqual(
+                self.media.call_args.kwargs["data"]["question"], QUESTIONS[i]
+            )
             item = self.answer(text)
             item.set_value(text).run()
             self.app.run()
@@ -88,6 +90,16 @@ class InterviewTests(unittest.TestCase):
         self.assertIsNone(self.state["interview"])
         self.assertEqual(self.app.text_area[0].value, "")
         self.assertEqual(self.state["requests_used"], 3)
+
+    def test_autoplay_only_once_per_question(self):
+        self.start()
+        self.assertTrue(self.media.call_args.kwargs["data"]["autoplay"])
+        self.assertEqual(self.app.expander[0].label, "改用文字回答")
+        self.app.run()
+        self.assertFalse(self.media.call_args.kwargs["data"]["autoplay"])
+        self.answer(ANSWERS[0])
+        self.assertTrue(self.media.call_args.kwargs["data"]["autoplay"])
+        self.assertEqual(self.post.call_count, 2)
 
     def test_spoken_answers_share_turns_with_keyboard(self):
         self.start()
