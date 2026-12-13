@@ -14,6 +14,10 @@ PUBLIC = os.environ.get("INTERVIEWER_PUBLIC_DEMO") == "1"
 DATABASE = Path(__file__).resolve().parent / "private" / "demo.sqlite"
 
 
+def online_open() -> bool:
+    return not PUBLIC or time.time() < DEADLINE
+
+
 def reserve() -> str:
     """空字符串表示已预占。失败、超时不返还次数，防止重复计费。"""
     if not PUBLIC:

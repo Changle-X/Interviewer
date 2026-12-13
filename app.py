@@ -295,7 +295,9 @@ def main():
     if "stage" not in st.session_state:
         reset_round()
     stage = st.session_state.stage
-    available = stage == "initial" and bool(api.configured_key())
+    available = (
+        stage == "initial" and demo_limits.online_open() and bool(api.configured_key())
+    )
     header(stage, available)
     if stage == "rewrite":
         show_follow_up()
