@@ -1,22 +1,30 @@
-"""Streamlit 单轮练习。只有表单提交回调会调用面试逻辑。"""
+"""简历面试和单题练习共用会话额度。"""
 
 import streamlit as st
 
 import deepseek_api as api
 import demo_limits
 import interviewer
+import interview_page
 
 
 STEPS = {"initial": "初答", "rewrite": "追问与重答", "complete": "对照复盘"}
 
 
-def reset_round():
+def reset_round(practice=True):
     state = st.session_state
     for key in list(state):
-        if key.startswith(("draft_", "check_")):
+        if key.startswith(
+            ("draft_", "check_", "position_", "resume_", "word_", "reply_")
+        ):
             del state[key]
     state.update(
         round_id=state.get("round_id", 0) + 1,
+        practice=practice,
+        interview=None,
+        interview_error="",
+        attempt=0,
+        pending=False,
         stage="initial",
         first_answer="",
         revised_answer="",
@@ -88,12 +96,8 @@ def online_result(stage):
     return interviewer.fallback_comparison()
 
 
-def header(stage, available):
-    mode = "DeepSeek" if st.session_state.online else "离线模拟"
-    if stage == "initial" and available:
-        mode = "可选 DeepSeek"
-    with st.container(horizontal=True, vertical_alignment="center"):
-        st.html(f"""
+def brand(mode):
+    st.html(f"""
             <div class="brand">
               <svg viewBox="0 0 36 36" width="34" height="34" aria-hidden="true">
                 <rect width="36" height="36" rx="11" fill="#106a59"/>
@@ -101,6 +105,47 @@ def header(stage, available):
                 <path d="M13 15h10m-10 4h6" stroke="#106a59" stroke-width="1.8"/>
               </svg>Interviewer<span>{mode}</span>
             </div>""")
+
+
+def navigate(key, practice):
+    if st.session_state.get(key):
+        reset_round(practice)
+
+
+def interview_home():
+    interview_page.process_pending()
+    current = st.session_state.interview
+    with st.container(horizontal=True, vertical_alignment="center"):
+        brand("简历面试")
+        if current:
+            st.button(
+                "返回首页" if current.finished else "退出面试",
+                key="leave_interview",
+                on_click=navigate,
+                args=("leave_interview", False),
+                type="tertiary",
+            )
+        else:
+            st.button(
+                "单题练习",
+                key="open_practice",
+                on_click=navigate,
+                args=("open_practice", True),
+                help="无需简历，可离线使用",
+            )
+    if current:
+        interview_page.conversation()
+    else:
+        interview_page.setup_form()
+
+
+def header(stage, available):
+    mode = "DeepSeek" if st.session_state.online else "离线模拟"
+    if stage == "initial" and available:
+        mode = "可选 DeepSeek"
+    with st.container(horizontal=True, vertical_alignment="center"):
+        brand(mode)
+        st.button("返回首页", on_click=reset_round, args=(False,), type="tertiary")
         st.button(
             "重新练习", on_click=reset_round, type="tertiary", icon=":material/refresh:"
         )
@@ -258,7 +303,7 @@ def show_comparison():
 
 
 def main():
-    st.set_page_config(page_title="Interviewer · 项目面试练习", layout="centered")
+    st.set_page_config(page_title="Interviewer · 模拟面试", layout="centered")
     st.html("""
         <style>
         .stMainBlockContainer { max-width: 52rem; padding: 3.5rem 1.25rem 4rem; }
@@ -282,6 +327,12 @@ def main():
         [data-testid="stForm"], .st-key-originals [data-testid="stColumn"] { background: white; }
         [data-testid="stForm"] { padding: 1.4rem; }
         .st-key-followup { background: #eaf4f0; }
+        .st-key-conversation [data-testid="stChatMessage"] { padding: 1rem; border-radius: 14px;
+                                                         background: white; }
+        .st-key-conversation [data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]) {
+            background: #e4f2ec; }
+        .st-key-conversation [data-testid="stChatInput"] { border: 1px solid #b6cfc5;
+                                                           border-radius: 1.25rem; }
         .st-key-followup hr { margin: .15rem 0; }
         .stMain [data-testid="stText"] { font-family: inherit; line-height: 1.7;
                                          overflow-wrap: anywhere; }
@@ -293,7 +344,10 @@ def main():
         }
         </style>""")
     if "stage" not in st.session_state:
-        reset_round()
+        reset_round(practice=False)
+    if not st.session_state.practice:
+        interview_home()
+        return
     stage = st.session_state.stage
     available = (
         stage == "initial" and demo_limits.online_open() and bool(api.configured_key())

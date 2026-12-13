@@ -27,16 +27,47 @@ class DemoLimitTests(unittest.TestCase):
             self.assertEqual(results.count(""), 4)
             self.assertIn("共享联网额度", limits.reserve())
 
+    def test_preflight_is_free_and_each_question_reserves_one(self):
+        with patch.object(limits, "TOTAL", 3):
+            for needed in (3, 2, 1):
+                self.assertEqual(limits.check_capacity(needed), "")
+                self.assertEqual(limits.reserve(needed), "")
+                self.assertIn("共享联网额度", limits.check_capacity(needed))
+                self.assertIn("共享联网额度", limits.reserve(needed))
+            self.assertIn("已用完", limits.reserve())
+
+    def test_preflight_cannot_bypass_concurrent_limit(self):
+        with patch.object(limits, "TOTAL", 3):
+            self.assertEqual(limits.check_capacity(3), "")
+            self.assertEqual(limits.check_capacity(3), "")
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                results = list(pool.map(limits.reserve, [3, 3]))
+            self.assertEqual(results.count(""), 1)
+            self.assertIn("额度不足", limits.check_capacity(3))
+            self.assertEqual(limits.check_capacity(2), "")
+
+    def test_invalid_needed_cannot_bypass_cap(self):
+        with patch.object(limits, "TOTAL", 0):
+            with self.assertRaises(ValueError):
+                limits.reserve(0)
+            with self.assertRaises(ValueError):
+                limits.check_capacity(-1)
+
     def test_rate_limit_and_cutoff(self):
         with patch.object(limits, "PER_MINUTE", 1):
+            self.assertEqual(limits.check_capacity(3), "")
             self.assertFalse(limits.reserve())
+            self.assertIn("稍后", limits.check_capacity(2))
             self.assertIn("稍后", limits.reserve())
         with patch.object(limits, "DEADLINE", 0):
+            self.assertIn("已结束", limits.check_capacity(3))
             self.assertIn("已结束", limits.reserve())
 
     def test_local_mode_and_database_failure(self):
         with patch.object(limits, "PUBLIC", False):
+            self.assertFalse(limits.check_capacity(3))
             self.assertFalse(limits.reserve())
             self.assertFalse(self.db.exists())
         self.db.parent.touch()
+        self.assertIn("无法核对", limits.check_capacity(3))
         self.assertIn("无法核对", limits.reserve())

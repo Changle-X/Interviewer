@@ -19,6 +19,7 @@ class CloudEntryTests(unittest.TestCase):
             page = AppTest.from_file(entry).run()
             self.assertFalse(page.exception)
             self.assertTrue(demo_limits.PUBLIC)
+            next(b for b in page.button if b.label == "单题练习").click().run()
             self.assertEqual(len(page.checkbox), 1)
             with patch.object(demo_limits, "DEADLINE", 0):
                 page.run()

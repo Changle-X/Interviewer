@@ -25,6 +25,7 @@ class PageCase(unittest.TestCase):
         self.addCleanup(key.stop)
         self.app = AppTest.from_file(APP).run()
         self.assertFalse(self.app.exception)
+        self.click("单题练习")
         self.state = self.app.session_state
 
     def click(self, label):
